@@ -404,6 +404,8 @@ private struct ServerSettingsPane: View {
     @State private var resolvedPath = ""
     @State private var cliVersion = ""
     @State private var cliProbeID = 0
+    /// Guards the async path resolution: only the newest probe may publish.
+    @State private var resolveID = 0
     @State private var updatingCLI = false
     @State private var updateStatus: String?
     @State private var updateFailed = false
@@ -511,8 +513,13 @@ private struct ServerSettingsPane: View {
 
                 HStack {
                     Button(NSLocalizedString("Copy Diagnostics", comment: "")) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(server.diagnosticsReport(), forType: .string)
+                        // The report resolves the CLI and Node paths, which can
+                        // shell out; it awaits that off the main thread.
+                        Task { @MainActor in
+                            let report = await server.diagnosticsReport()
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(report, forType: .string)
+                        }
                         diagnosticsCopied = true
                         // The pane can be dismissed while the badge is still
                         // showing; a detached timer would then write state on
@@ -581,15 +588,31 @@ private struct ServerSettingsPane: View {
     }
 
     private func refreshResolved() {
-        resolvePaths()
-        readCLIVersion(resolvedPath)
+        resolvePaths { path in
+            self.readCLIVersion(path)
+        }
     }
 
-    private func resolvePaths() {
-        let devecoPath = ServerManager.resolveDevecoExecutable()?.path ?? ""
-        let nodePath = ServerManager.resolveNodeDirectory() ?? ""
-        resolvedPath = devecoPath
-        resolvedNodePath = nodePath
+    /// Both lookups may fall back to a blocking `/bin/sh -c "command -v …"`,
+    /// so they run off the main actor; the settings pane used to hitch for a
+    /// few hundred milliseconds every time it appeared.
+    private func resolvePaths(then completion: ((String) -> Void)? = nil) {
+        resolveID += 1
+        let id = resolveID
+        Task.detached(priority: .userInitiated) {
+            let devecoPath = ServerManager.resolveDevecoExecutable()?.path ?? ""
+            let nodePath = ServerManager.resolveNodeDirectory() ?? ""
+            await MainActor.run {
+                // A newer resolution (or a path the user just typed) wins for
+                // display, but a pending completion still runs: its caller is
+                // waiting on a path (e.g. an in-flight CLI update).
+                if resolveID == id {
+                    resolvedPath = devecoPath
+                    resolvedNodePath = nodePath
+                }
+                completion?(devecoPath)
+            }
+        }
     }
 
     private func autoDetectDeveco() {
@@ -628,7 +651,6 @@ private struct ServerSettingsPane: View {
         // without pressing Return yet, and acting on the stale path would
         // upgrade the wrong CLI.
         let typed = devecoPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let executablePath: String
         if !typed.isEmpty {
             // Never silently fall back to the auto-detected CLI when the user
             // typed a path that is not executable.
@@ -637,12 +659,29 @@ private struct ServerSettingsPane: View {
                 updateStatus = NSLocalizedString("deveco CLI not found.", comment: "")
                 return
             }
-            executablePath = typed
-        } else {
-            resolvePaths()
-            executablePath = resolvedPath
+            performCLIUpdate(typed)
+            return
         }
+        // Auto-detection can shell out; wait for it instead of reading the
+        // previous pane's result, which may be stale or still empty.
+        updatingCLI = true
+        updateStatus = NSLocalizedString("Updating…", comment: "")
+        resolvePaths { path in
+            guard !path.isEmpty else {
+                updatingCLI = false
+                updateFailed = true
+                updateStatus = NSLocalizedString("deveco CLI not found.", comment: "")
+                return
+            }
+            self.performCLIUpdate(path)
+        }
+    }
+
+    private func performCLIUpdate(_ executablePath: String) {
         guard !executablePath.isEmpty else {
+            // The caller may already have shown "Updating…"; clear the flag so
+            // the button cannot stay disabled on a path that does not exist.
+            updatingCLI = false
             updateFailed = true
             updateStatus = NSLocalizedString("deveco CLI not found.", comment: "")
             return

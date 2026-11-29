@@ -15,6 +15,21 @@ final class ReliabilityFixTests: XCTestCase {
         XCTAssertEqual(ServerManager.redact(text), text)
     }
 
+    /// The fast path skips the regexes unless a marker is present; these pin
+    /// that the marker check is not narrower than the patterns it guards.
+    func testLogRedactionFastPathStillCoversUppercaseMarkers() {
+        XCTAssertFalse(ServerManager.redact("AUTHORIZATION: sk-abcdefgh12345678").contains("abcdefgh12345678"))
+        XCTAssertFalse(ServerManager.redact("BEARER abcdefgh12345678").contains("abcdefgh12345678"))
+    }
+
+    /// A marker without a matching pattern must pass through unchanged — the
+    /// guard may only skip work, never rewrite text.
+    func testLogRedactionLeavesHarmlessMarkers() {
+        for text in ["task-sk- short token", "authorization pending", "mask-abc123"] {
+            XCTAssertEqual(ServerManager.redact(text), text)
+        }
+    }
+
     func testSSEMultipleFramesMixedTerminators() {
         let stream = EventStream()
         var types: [String] = []

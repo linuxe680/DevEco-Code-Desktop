@@ -30,6 +30,10 @@ final class ProviderStore: ObservableObject {
     /// Cached model list for pickers and hot-path lookups; rebuilt only when
     /// serverModels/providers change (was rebuilt+sorted on every access).
     @Published private(set) var allModelChoices: [ModelChoice] = []
+    /// The ids of `allModelChoices`, built alongside it. `ContentView` seeds
+    /// `SessionStore.availableModels` from this at launch and on every provider
+    /// update; rebuilding the Set at those call sites was duplicate work.
+    @Published private(set) var allModelIDs: Set<String> = []
     /// O(1) display-name lookup for message metadata (rebuilt on load).
     private var modelChoicesByID: [String: ModelChoice] = [:]
     private var modelNameBySuffix: [String: String] = [:]
@@ -86,6 +90,7 @@ final class ProviderStore: ObservableObject {
         }
         let sorted = choices.sorted { ($0.provider, $0.name) < ($1.provider, $1.name) }
         allModelChoices = sorted
+        allModelIDs = Set(sorted.map(\.id))
         for choice in sorted {
             lookup[choice.id] = choice
         }

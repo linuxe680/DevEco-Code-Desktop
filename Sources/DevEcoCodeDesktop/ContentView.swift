@@ -111,16 +111,16 @@ struct ContentView: View {
                 server.start()
             }
             store.serverDefaultModel = providers.defaultModel
-            store.availableModels = Set(providers.allModelChoices.map(\.id))
+            store.availableModels = providers.allModelIDs
             applyServerDefaultModelIfNeeded()
         }
         .onChange(of: providers.defaultModel) { _ in
             store.serverDefaultModel = providers.defaultModel
-            store.availableModels = Set(providers.allModelChoices.map(\.id))
+            store.availableModels = providers.allModelIDs
             applyServerDefaultModelIfNeeded()
         }
         .onChange(of: providers.allModelChoices) { _ in
-            store.availableModels = Set(providers.allModelChoices.map(\.id))
+            store.availableModels = providers.allModelIDs
             store.repairStaleModelSelection()
             applyServerDefaultModelIfNeeded()
         }

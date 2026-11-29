@@ -60,9 +60,9 @@ final class P3ReliabilityTests: XCTestCase {
     // MARK: Diagnostics report
 
     @MainActor
-    func testDiagnosticsReportContainsKeyFacts() {
+    func testDiagnosticsReportContainsKeyFacts() async {
         let server = ServerManager()
-        let report = server.diagnosticsReport()
+        let report = await server.diagnosticsReport()
         XCTAssertTrue(report.contains("DevEco Code Desktop"), "should include app name")
         XCTAssertTrue(report.contains("Server state:"), "should include server state")
         XCTAssertTrue(report.contains("Data directory:"), "should include data dir")

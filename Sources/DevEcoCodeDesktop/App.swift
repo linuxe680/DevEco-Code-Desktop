@@ -15,9 +15,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         URLCache.shared = URLCache(memoryCapacity: 8 * 1024 * 1024, diskCapacity: 0, diskPath: nil)
         // Re-assert the bundle icon at runtime. The Dock otherwise keeps the
         // previous icon for this bundle id until a full logout/restart.
-        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-           let icon = NSImage(contentsOf: url) {
-            NSApp.applicationIconImage = icon
+        // Read the .icns off the main thread: it is a few hundred KB and its
+        // read used to sit in the middle of the first-launch critical path.
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") {
+            Task.detached(priority: .utility) {
+                // Decode off the main actor too; only the assignment needs it.
+                guard let icon = NSImage(contentsOf: url) else { return }
+                await MainActor.run { NSApp.applicationIconImage = icon }
+            }
         }
     }
 

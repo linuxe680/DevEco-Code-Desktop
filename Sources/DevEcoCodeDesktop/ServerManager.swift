@@ -22,6 +22,23 @@ final class ServerManager: ObservableObject {
         }
     }
 
+    /// Everything `launchServer` needs from the slow lookups: the CLI path,
+    /// a free port, the log/data locations and the child environment. Built
+    /// on a background task — on a first launch each resolution can spawn
+    /// `/bin/sh -c "command -v …"` and block on its output.
+    struct StartupPlan: Sendable {
+        let executable: URL
+        let port: UInt16
+        let logURL: URL
+        let environment: [String: String]
+    }
+
+    enum StartupOutcome: Sendable {
+        case ready(StartupPlan)
+        case devecoMissing
+        case noFreePort
+    }
+
     @Published var state: State = .stopped
     @Published var projectDirectory: URL
     @Published private(set) var recentProjects: [URL] = []
@@ -152,22 +169,77 @@ final class ServerManager: ObservableObject {
         // (pkill, crash, force quit), leaving `deveco serve` orphaned on an
         // old port. Reap it off the main thread: `ps` + the SIGTERM grace
         // loop used to freeze the UI for up to a second on every launch.
+        //
+        // The plan is built in the same detached task: binary/Node discovery
+        // can fall back to a blocking `/bin/sh -c "command -v …"`, and the
+        // port probe plus the log directory setup touch the disk. All of it
+        // used to run on the main actor before the first frame.
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await Task.detached(priority: .utility) {
+            let project = self.projectDirectory
+            let plan = await Task.detached(priority: .userInitiated) {
                 ServerManager.reapOrphanedServer()
+                return ServerManager.prepareStartupPlan(projectDirectory: project)
             }.value
             guard generation == self.launchGeneration else { return }
             self.restartInFlight = false
-            self.launchServer(generation: generation)
+            self.launchServer(generation: generation, plan: plan)
         }
     }
 
-    private func launchServer(generation: Int) {
+    /// The slow half of a cold start: binary/Node discovery, port selection and
+    /// the data/log directory setup. `nonisolated` so it runs off the main
+    /// actor; every step is a pure function of settings and the filesystem.
+    /// Both the support directory and the resolver are injectable so tests can
+    /// exercise this without touching the real app data or shelling out.
+    nonisolated static func prepareStartupPlan(
+        projectDirectory: URL,
+        supportDirectory: URL = SupportPaths.applicationSupportDirectory,
+        resolveExecutable: () -> URL? = { resolveDevecoExecutable() }
+    ) -> StartupOutcome {
+        guard let executable = resolveExecutable() else { return .devecoMissing }
+
+        // Pick a free port so a leftover server from an earlier run (or a
+        // second app instance) cannot collide or answer the health check.
+        let basePort = UInt16(max(1024, min(AppSettings.basePort, 65_000)))
+        guard let port = firstFreePort(from: basePort) else { return .noFreePort }
+
+        let support = supportDirectory
+        let dataDirectory = support.appendingPathComponent("deveco-data", isDirectory: true)
+        let logURL = support.appendingPathComponent("server.log")
+        try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+
+        // deveco's launcher is a `#!/usr/bin/env node` script, so the child
+        // needs Node.js on PATH even though GUI apps get a minimal PATH.
+        let environment = serverEnvironment(
+            dataDirectory: dataDirectory,
+            executable: executable,
+            projectDirectory: projectDirectory
+        )
+        return .ready(StartupPlan(
+            executable: executable,
+            port: port,
+            logURL: logURL,
+            environment: environment
+        ))
+    }
+
+    private func launchServer(generation: Int, plan: StartupOutcome) {
         guard generation == launchGeneration, state == .starting else { return }
-        // GUI apps are launched by launchd with a minimal PATH, so `env deveco`
-        // does not work; resolve the binary explicitly instead.
-        guard let executable = Self.resolveDevecoExecutable() else {
+        let executable: URL
+        let port: UInt16
+        let logURL: URL
+        let environment: [String: String]
+        switch plan {
+        case .ready(let ready):
+            executable = ready.executable
+            port = ready.port
+            logURL = ready.logURL
+            environment = ready.environment
+        case .devecoMissing:
+            // GUI apps are launched by launchd with a minimal PATH, so
+            // `env deveco` does not work; the binary is resolved explicitly.
             state = .failed
             failureReason = .devecoMissing
             errorMessage = NSLocalizedString(
@@ -176,12 +248,7 @@ final class ServerManager: ObservableObject {
             )
             endStartupActivity()
             return
-        }
-
-        // Pick a free port so a leftover server from an earlier run (or a
-        // second app instance) cannot collide or answer the health check.
-        let basePort = UInt16(max(1024, min(AppSettings.basePort, 65_000)))
-        guard let port = Self.firstFreePort(from: basePort) else {
+        case .noFreePort:
             state = .failed
             failureReason = .noFreePort
             errorMessage = NSLocalizedString("No free local port available to start deveco serve.", comment: "")
@@ -189,20 +256,6 @@ final class ServerManager: ObservableObject {
             return
         }
         self.port = port
-
-        let support = Self.applicationSupportDirectory()
-        let dataDirectory = support.appendingPathComponent("deveco-data", isDirectory: true)
-        let logURL = support.appendingPathComponent("server.log")
-        try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: logURL.path, contents: nil)
-
-        // deveco's launcher is a `#!/usr/bin/env node` script, so the child
-        // needs Node.js on PATH even though GUI apps get a minimal PATH.
-        let environment = Self.serverEnvironment(
-            dataDirectory: dataDirectory,
-            executable: executable,
-            projectDirectory: projectDirectory
-        )
 
         // stdout/stderr 汇入同一个 Pipe，由本进程读取后写入日志文件并更新 logTail。
         let output = Pipe()
@@ -543,6 +596,13 @@ final class ServerManager: ObservableObject {
     /// 写入日志前抹掉常见凭据形态（API key / Bearer token / Authorization 头），
     /// 避免 server.log 与诊断报告把密钥带出去。
     nonisolated static func redact(_ text: String) -> String {
+        // Runs on every server output chunk, on the main actor. A single
+        // lowercased scan decides whether the three regexes are needed at all;
+        // ordinary log lines have none of these markers and skip them.
+        let lowered = text.lowercased()
+        guard lowered.contains("sk-") || lowered.contains("bearer") || lowered.contains("authorization") else {
+            return text
+        }
         var result = text
         // sk-xxx / Bearer xxx 形式的密钥
         result = result.replacingOccurrences(
@@ -611,22 +671,26 @@ final class ServerManager: ObservableObject {
 
     /// One-clipboard support bundle: versions, paths, state, and the server
     /// log tail — enough to diagnose a report without asking follow-ups.
-    func diagnosticsReport() -> String {
+    /// Both path lookups can shell out, so they run off the main actor.
+    func diagnosticsReport() async -> String {
+        let devecoOverride = AppSettings.devecoPath
+        let paths = await Task.detached(priority: .userInitiated) {
+            let devecoPath = devecoOverride.isEmpty
+                ? (Self.resolveDevecoExecutable()?.path ?? "not found")
+                : devecoOverride
+            return (deveco: devecoPath, node: Self.resolveNodeDirectory() ?? "not found")
+        }.value
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
-        let devecoPath = AppSettings.devecoPath.isEmpty
-            ? (Self.resolveDevecoExecutable()?.path ?? "not found")
-            : AppSettings.devecoPath
-        let node = Self.resolveNodeDirectory() ?? "not found"
         return """
         DevEco Code Desktop \(version) (build \(build))
         macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
         Server state: \(state.rawValue)
         Endpoint: \(state == .running ? candidateURL.absoluteString : "not running") (port \(port))
         Project: \(projectDirectory.path)
-        deveco binary: \(devecoPath)
-        Node directory: \(node)
+        deveco binary: \(paths.deveco)
+        Node directory: \(paths.node)
         Data directory: \(Self.dataDirectory.path)
         Log file: \(Self.logFileURL.path)
         Last error: \(Self.redact(errorMessage ?? "none"))
@@ -874,7 +938,7 @@ final class ServerManager: ObservableObject {
 
     // MARK: - Port selection
 
-    static func firstFreePort(from start: UInt16) -> UInt16? {
+    nonisolated static func firstFreePort(from start: UInt16) -> UInt16? {
         guard start <= 65_535 else { return nil }
         for candidate in start...65_535 {
             if isPortFree(candidate) { return candidate }
@@ -882,7 +946,7 @@ final class ServerManager: ObservableObject {
         return nil
     }
 
-    private static func isPortFree(_ port: UInt16) -> Bool {
+    nonisolated private static func isPortFree(_ port: UInt16) -> Bool {
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
@@ -960,6 +1024,18 @@ final class ServerManager: ObservableObject {
     }
 
     nonisolated private static func applicationSupportDirectory() -> URL {
+        SupportPaths.applicationSupportDirectory
+    }
+}
+
+/// Filesystem locations shared by the launch path, the log writer and the
+/// Settings pane.
+enum SupportPaths {
+    /// Resolved once: the path never changes while the app runs, and
+    /// `ServerManager` reaches it from `pidFileURL` / `logFileURL` /
+    /// `dataDirectory`, which the launch path and every log chunk hit. Running
+    /// `createDirectory` on each access was pure syscall overhead.
+    static let applicationSupportDirectory: URL = {
         // The user-domain list is documented to contain at most one entry, but
         // an empty list would crash here — and this runs from launch, backup
         // and restore paths. Fall back to the home-relative location.
@@ -969,5 +1045,5 @@ final class ServerManager: ObservableObject {
         let directory = base.appendingPathComponent("DevEcoCodeDesktop", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
-    }
+    }()
 }
