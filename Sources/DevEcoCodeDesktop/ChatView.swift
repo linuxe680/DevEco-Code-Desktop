@@ -577,24 +577,22 @@ struct ChatView: View {
     /// model's limit. The same 20k context appears on every reply in a long
     /// chat, so this drives a warning near the limit instead of a permanent
     /// composer readout. Tapping the composer ring opens the breakdown popover.
+    ///
+    /// Memoized on the transcript revision: the body reads it twice per frame
+    /// (warning strip + composer meter) and each read used to walk the whole
+    /// transcript backwards.
+    @State private var contextUsageMemo = ContextUsageMemo()
+
     private var contextUsage: (used: Double, limit: Double?, tokens: MessageTokens?)? {
         let effectiveModel = store.selectedModel
             ?? (store.serverDefaultModel.isEmpty ? nil : store.serverDefaultModel)
         let limit = providers.contextLimit(for: effectiveModel)
-        let lastAssistant = store.messages.last(where: { $0.info.role == "assistant" })
-        let tokens: MessageTokens?
-        if let context = lastAssistant?.info.tokens?.contextUsed, context > 0 {
-            tokens = lastAssistant?.info.tokens
-        } else if let previous = store.messages.reversed().dropFirst(
-            lastAssistant == nil ? 0 : 1
-        ).first(where: { $0.info.role == "assistant" && ($0.info.tokens?.contextUsed ?? 0) > 0 }) {
-            tokens = previous.info.tokens
-        } else {
-            tokens = lastAssistant?.info.tokens
-        }
-        let used = tokens?.contextUsed ?? 0
-        guard limit != nil || used > 0 else { return nil }
-        return (used, limit, tokens)
+        return contextUsageMemo.usage(
+            messages: store.messages,
+            revision: store.transcriptRevision,
+            limit: limit,
+            hasLimit: limit != nil
+        )
     }
 
     private var contextWarning: String? {
@@ -1648,6 +1646,53 @@ struct ChatView: View {
         }
     }
 }
+/// Memoizes the composer's context readout. Both the warning strip and the
+/// meter ask for it on every frame, and finding it means walking the
+/// transcript backwards to the newest assistant turn that reported context —
+/// pointless work while an unrelated part of the view re-renders.
+final class ContextUsageMemo {
+    private struct Result {
+        let used: Double
+        let tokens: MessageTokens?
+    }
+
+    private var revision = Int.min
+    private var hasLimit = false
+    private var cached: Result?
+
+    func usage(
+        messages: [MessageRecord],
+        revision: Int,
+        limit: Double?,
+        hasLimit: Bool
+    ) -> (used: Double, limit: Double?, tokens: MessageTokens?)? {
+        if revision == self.revision, hasLimit == self.hasLimit {
+            guard let result = cached else { return nil }
+            return (result.used, limit, result.tokens)
+        }
+
+        let lastAssistant = messages.last(where: { $0.info.role == "assistant" })
+        let tokens: MessageTokens?
+        if let context = lastAssistant?.info.tokens?.contextUsed, context > 0 {
+            tokens = lastAssistant?.info.tokens
+        } else if let previous = messages.reversed().dropFirst(
+            lastAssistant == nil ? 0 : 1
+        ).first(where: { $0.info.role == "assistant" && ($0.info.tokens?.contextUsed ?? 0) > 0 }) {
+            tokens = previous.info.tokens
+        } else {
+            tokens = lastAssistant?.info.tokens
+        }
+        let used = tokens?.contextUsed ?? 0
+        let result = hasLimit || used > 0 ? Result(used: used, tokens: tokens) : nil
+
+        self.revision = revision
+        self.hasLimit = hasLimit
+        cached = result
+        guard let result else { return nil }
+        return (result.used, limit, result.tokens)
+    }
+}
+
 extension ChatView {
     private func transcriptOverview(_ proxy: ScrollViewProxy) -> some View {
         TranscriptOverview(

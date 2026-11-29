@@ -429,20 +429,26 @@ struct TaskTraceCard: View {
     private var chatFontSize = 14.0
     @State private var expanded = false
 
+    /// `ToolTrace.parse` runs four regular expressions over the raw trace.
+    /// Reading it through a computed property meant a dozen parses per body
+    /// evaluation (title twice, detail check five times, each field twice).
+    /// Parse once per render and pass the result down.
     private var trace: ToolTrace { ToolTrace.parse(part.text ?? "") }
 
-    private var headerTitle: String {
+    private static func headerTitle(for trace: ToolTrace) -> String {
         if !trace.description.isEmpty { return trace.description }
         if !trace.prompt.isEmpty { return String(trace.prompt.prefix(60)) }
         return NSLocalizedString("Task", comment: "")
     }
 
-    private var hasDetail: Bool {
+    private static func hasDetail(_ trace: ToolTrace) -> Bool {
         !trace.prompt.isEmpty || !trace.result.isEmpty
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: hasDetail && expanded ? 8 : 0) {
+        let trace = self.trace
+        let hasDetail = Self.hasDetail(trace)
+        return VStack(alignment: .leading, spacing: hasDetail && expanded ? 8 : 0) {
             Button {
                 guard hasDetail else { return }
                 withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
@@ -452,7 +458,7 @@ struct TaskTraceCard: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
                         .frame(width: 20, height: 20)
-                    Text(headerTitle)
+                    Text(Self.headerTitle(for: trace))
                         .font(.system(size: ChatTypography.meta(chatFontSize), weight: .semibold))
                         .foregroundStyle(.primary)
                         .textSelection(.enabled)
@@ -616,7 +622,10 @@ struct ToolCardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // Parsed once: the row below reads it twice (title, duplicate-chip
+        // check) and each parse runs four regular expressions.
+        let rawTraceTitle = self.rawTraceTitle
+        return VStack(alignment: .leading, spacing: 8) {
             Button {
                 if collapsibleDetail {
                     withAnimation(.easeInOut(duration: 0.15)) { userExpanded = !isExpanded }

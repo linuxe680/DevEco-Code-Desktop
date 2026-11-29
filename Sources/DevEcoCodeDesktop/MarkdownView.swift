@@ -166,11 +166,36 @@ func removingSystemNoticeLines(_ text: String) -> String {
         .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+/// Cheap pre-test for `visiblePartText`: true only when the text could hold a
+/// bookkeeping line. The slow path splits, trims and lowercases every line —
+/// for a 9 KB reply that is hundreds of allocations, paid again on every
+/// streaming frame for every visible bubble. Most replies contain no notice at
+/// all, so this rejects them with a couple of substring scans.
+private func mayContainSystemNotice(_ text: String) -> Bool {
+    if text.contains("模型已从") { return true }
+    // Every remaining marker also needs a parenthesised detail on its line,
+    // so a reply with no parentheses at all can only be the model-change
+    // notice, which has no such requirement.
+    guard text.contains("("), text.contains(")") else {
+        return text.range(of: "model changed", options: .caseInsensitive) != nil
+    }
+    // One lowercased copy instead of eight case-insensitive range searches.
+    let lowered = text.lowercased()
+    if lowered.contains("model changed") { return true }
+    for marker in ["recalled ", "remembered ", "loaded skill ", "using skill ", "reading ", "searching ", "fetched "] {
+        if lowered.contains(marker) { return true }
+    }
+    return false
+}
+
 /// Only assistant output carries model bookkeeping lines. User prompts are
 /// verbatim: a prompt like "searching for X (in src)" must never be mistaken
 /// for a notice and filtered down to an empty bubble.
 func visiblePartText(_ text: String, useMarkdown: Bool) -> String {
     guard useMarkdown else {
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    guard mayContainSystemNotice(text) else {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     let cleaned = removingSystemNoticeLines(text)

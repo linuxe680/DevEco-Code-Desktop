@@ -14,32 +14,14 @@ struct SessionListView: View {
     @AppStorage(AppSettings.Keys.sessionSort)
     private var sessionSortRaw = SessionSortOrder.recent.rawValue
 
+    /// Memoizes the sidebar's derived lists. `body` re-evaluates on every
+    /// `@Published` change — a streamed reply bumps several of them ~30×/s —
+    /// and each evaluation used to re-filter `sessions` three times, re-sort
+    /// every project group and scan the whole list once per pinned id.
+    @State private var derivedCache = SidebarDerivedCache()
+
     private var sessionSort: SessionSortOrder {
         SessionSortOrder(rawValue: sessionSortRaw) ?? .recent
-    }
-
-    private var activeSessions: [Session] {
-        // Harness subagent sessions (memory extraction, task children) are
-        // internal work; they never belong in the user's session list.
-        store.sessions.filter { !$0.isArchived && !$0.isSubagent }
-    }
-
-    private var archivedSessions: [Session] {
-        store.sessions.filter { $0.isArchived && !$0.isSubagent }
-    }
-
-    private var projectGroups: [SessionProjectGroup] {
-        SessionProjectGroup.groups(
-            activeSessions.filter { !store.pinnedSessionIDs.contains($0.id) },
-            sort: sessionSort
-        )
-    }
-
-    private var pinnedSessions: [Session] {
-        // Pin order first (newest pin first), then anything pinned that fell
-        // out of the stored list keeps its recency position.
-        let active = activeSessions.filter(matches)
-        return store.pinnedSessionIDs.compactMap { id in active.first { $0.id == id } }
     }
 
     private var matches: (Session) -> Bool {
@@ -49,6 +31,24 @@ struct SessionListView: View {
                 || (session.directory ?? "").localizedCaseInsensitiveContains(query)
         }
     }
+
+    /// All lists the sidebar renders, computed once per (sessions, pins, sort,
+    /// query) combination instead of once per body evaluation.
+    private var derived: SidebarDerived {
+        derivedCache.derived(
+            sessions: store.sessions,
+            revision: store.sessionsRevision,
+            pinnedIDs: store.pinnedSessionIDs,
+            sort: sessionSort,
+            query: query,
+            matches: matches
+        )
+    }
+
+    private var activeSessions: [Session] { derived.active }
+    private var archivedSessions: [Session] { derived.archived }
+    private var projectGroups: [SessionProjectGroup] { derived.groups }
+    private var pinnedSessions: [Session] { derived.pinned }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -211,9 +211,9 @@ struct SessionListView: View {
                                 projectSectionHeader(group)
                             }
                         }
-                        if !archivedSessions.filter(matches).isEmpty {
+                        if !derived.archivedMatches.isEmpty {
                             Section {
-                                ForEach(archivedSessions.filter(matches)) { session in
+                                ForEach(derived.archivedMatches) { session in
                                     row(for: session)
                                 }
                             } header: {
@@ -221,15 +221,11 @@ struct SessionListView: View {
                             }
                         }
                     } else {
-                        let results = store.sessions
-                            .filter { !$0.isSubagent }
-                            .filter(matches)
-                            .sorted(by: sessionSort.areInIncreasingOrder)
                         Section {
-                            ForEach(results) { session in
+                            ForEach(derived.searchResults) { session in
                                 row(for: session)
                             }
-                            if results.isEmpty {
+                            if derived.searchResults.isEmpty {
                                 Text(String(format: NSLocalizedString("No sessions match “%@”", comment: ""), query))
                                     .font(.system(size: 12))
                                     .foregroundStyle(.tertiary)
@@ -516,6 +512,86 @@ private struct RenameSessionView: View {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         onSave(trimmed)
+    }
+}
+
+/// Every list the sidebar renders, derived from one pass over `sessions`.
+struct SidebarDerived {
+    var active: [Session] = []
+    var archived: [Session] = []
+    var pinned: [Session] = []
+    var groups: [SessionProjectGroup] = []
+    var archivedMatches: [Session] = []
+    var searchResults: [Session] = []
+}
+
+/// Memoizes `SidebarDerived`. SwiftUI re-evaluates the sidebar body on every
+/// `@Published` mutation in the store — a streaming reply bumps `messages`,
+/// `streamTick` and `activeSessionIDs` many times a second — and the derived
+/// lists only change when the session list, the pins, the sort order or the
+/// search query do. Keyed on exactly those inputs, so streaming churn costs a
+/// comparison instead of three filters, a sort and a regroup.
+final class SidebarDerivedCache {
+    private var cached = SidebarDerived()
+    private var cachedRevision = Int.min
+    private var cachedPins: [String] = []
+    private var cachedSort: SessionSortOrder?
+    private var cachedQuery = ""
+    private var hasValue = false
+
+    func derived(
+        sessions: [Session],
+        revision: Int,
+        pinnedIDs: [String],
+        sort: SessionSortOrder,
+        query: String,
+        matches: (Session) -> Bool
+    ) -> SidebarDerived {
+        if hasValue,
+           revision == cachedRevision,
+           pinnedIDs == cachedPins,
+           sort == cachedSort,
+           query == cachedQuery {
+            return cached
+        }
+
+        var result = SidebarDerived()
+        // One pass instead of three filters over the same array.
+        for session in sessions where !session.isSubagent {
+            if session.isArchived {
+                result.archived.append(session)
+            } else {
+                result.active.append(session)
+            }
+        }
+
+        let pinnedSet = Set(pinnedIDs)
+        let unpinned = result.active.filter { !pinnedSet.contains($0.id) }
+        result.groups = SessionProjectGroup.groups(unpinned, sort: sort)
+
+        // Pin order first (newest pin first), then anything pinned that fell
+        // out of the stored list keeps its recency position.
+        var activeByID: [String: Session] = [:]
+        activeByID.reserveCapacity(result.active.count)
+        for session in result.active { activeByID[session.id] = session }
+        result.pinned = pinnedIDs.compactMap { activeByID[$0] }
+
+        // The archived section renders in both modes: unfiltered while the
+        // query is empty, narrowed to the hits while it is not.
+        result.archivedMatches = query.isEmpty ? result.archived : result.archived.filter(matches)
+        if !query.isEmpty {
+            var all = result.active
+            all.append(contentsOf: result.archived)
+            result.searchResults = all.filter(matches).sorted(by: sort.areInIncreasingOrder)
+        }
+
+        cached = result
+        cachedRevision = revision
+        cachedPins = pinnedIDs
+        cachedSort = sort
+        cachedQuery = query
+        hasValue = true
+        return result
     }
 }
 

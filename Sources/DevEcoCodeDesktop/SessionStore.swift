@@ -58,7 +58,15 @@ final class SessionStore: ObservableObject {
     typealias PromptSnapshot = DevEcoCodeDesktop.PromptSnapshot
     typealias QueuedPrompt = DevEcoCodeDesktop.QueuedPrompt
 
-    @Published var sessions: [Session] = []
+    @Published var sessions: [Session] = [] {
+        didSet { sessionsRevision &+= 1 }
+    }
+    /// Bumps whenever `sessions` mutates. The sidebar memoizes its derived
+    /// lists (pinned, project groups, archived, search results) on this, so an
+    /// unrelated publish — a streamed delta bumps several `@Published`
+    /// properties ~30×/s — reuses the previous arrays instead of re-filtering,
+    /// re-sorting and re-grouping the whole list on every frame.
+    private(set) var sessionsRevision = 0
     @Published var selectedSessionID: String?
     /// Bumps on every transcript mutation (including in-place edits such as a
     /// streamed delta). Views use it as a cache key so they can tell "nothing
@@ -68,7 +76,13 @@ final class SessionStore: ObservableObject {
         didSet { transcriptRevision &+= 1 }
     }
     @Published private(set) var isLoadingMessages = false
-    @Published var pendingPermissions: [PermissionRequest] = []
+    /// Bumps whenever either pending list mutates. `indicator(for:)` filters
+    /// both lists once per sidebar row, and the sidebar re-evaluates ~30×/s
+    /// while a reply streams, so the counts are derived once per mutation.
+    private(set) var pendingRequestsRevision = 0
+    @Published var pendingPermissions: [PermissionRequest] = [] {
+        didSet { pendingRequestsRevision &+= 1 }
+    }
     /// Sessions with an in-flight prompt or abort. Keeping this per-session
     /// prevents a busy background chat from hijacking the composer when the
     /// user switches to an idle conversation.
@@ -106,7 +120,9 @@ final class SessionStore: ObservableObject {
     @Published var isLoadingDiff = false
     @Published var isCompacting = false
     /// Pending "agent asks the user" requests, from question.asked events.
-    @Published var pendingQuestions: [UserQuestionRequest] = []
+    @Published var pendingQuestions: [UserQuestionRequest] = [] {
+        didSet { pendingRequestsRevision &+= 1 }
+    }
     /// In-progress answers keyed by request id. Views are reused by SwiftUI;
     /// without this a second ask inherits the first ask's selections.
     private var questionDrafts: [String: QuestionDraft] = [:]
@@ -317,12 +333,31 @@ final class SessionStore: ObservableObject {
         let count: Int
     }
 
+    /// Per-session counts of the two pending lists, rebuilt only when either
+    /// list changes. The sidebar asks for an indicator once per visible row on
+    /// every body evaluation, so filtering both arrays per row per frame made
+    /// a streaming reply cost O(rows × pending) on the main thread.
+    private var pendingCountsCache: (revision: Int, permissions: [String: Int], questions: [String: Int])?
+
+    private func pendingCounts() -> (permissions: [String: Int], questions: [String: Int]) {
+        if let cached = pendingCountsCache, cached.revision == pendingRequestsRevision {
+            return (cached.permissions, cached.questions)
+        }
+        var permissions: [String: Int] = [:]
+        for request in pendingPermissions { permissions[request.sessionID, default: 0] += 1 }
+        var questions: [String: Int] = [:]
+        for request in pendingQuestions { questions[request.sessionID, default: 0] += 1 }
+        pendingCountsCache = (pendingRequestsRevision, permissions, questions)
+        return (permissions, questions)
+    }
+
     func indicator(for sessionID: String) -> SessionIndicator? {
-        let permissions = pendingPermissions.filter { $0.sessionID == sessionID }.count
+        let counts = pendingCounts()
+        let permissions = counts.permissions[sessionID] ?? 0
         if permissions > 0 {
             return SessionIndicator(kind: .permission, count: permissions)
         }
-        let questions = pendingQuestions.filter { $0.sessionID == sessionID }.count
+        let questions = counts.questions[sessionID] ?? 0
         if questions > 0 {
             return SessionIndicator(kind: .question, count: questions)
         }
@@ -2748,15 +2783,35 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// How many trailing messages the delta flush looks at before falling back
+    /// to indexing the whole transcript. A stream appends to the newest
+    /// assistant message, so the first message is nearly always a hit.
+    private static let deltaTailWindow = 4
+
     private func flushDeltas() {
         guard !pendingDeltas.isEmpty else { return }
-        // One index build per flush instead of a full transcript scan for
-        // every buffered delta. A burst of 100 deltas no longer costs 100×
-        // the message walk on a long conversation.
+        // Resolve against the tail first, then index the rest only if a delta
+        // really belongs to an older message. The previous version indexed
+        // every part of the transcript on every flush — a 500-message session
+        // paid a full walk up to 33 times a second to find one streaming part.
         var partLocations: [String: (message: Int, part: Int)] = [:]
-        for (messageIndex, message) in messages.enumerated() {
-            for (partIndex, part) in message.parts.enumerated() {
+        var missing = pendingDeltas
+        let tailStart = max(0, messages.count - Self.deltaTailWindow)
+        for messageIndex in stride(from: messages.count - 1, through: tailStart, by: -1)
+        where !missing.isEmpty {
+            for (partIndex, part) in messages[messageIndex].parts.enumerated()
+            where missing[part.id] != nil {
                 partLocations[part.id] = (messageIndex, partIndex)
+                missing.removeValue(forKey: part.id)
+            }
+        }
+        if !missing.isEmpty {
+            for (messageIndex, message) in messages[0..<tailStart].enumerated() {
+                for (partIndex, part) in message.parts.enumerated()
+                where missing[part.id] != nil {
+                    partLocations[part.id] = (messageIndex, partIndex)
+                    missing.removeValue(forKey: part.id)
+                }
             }
         }
         var mutated = false
