@@ -44,25 +44,68 @@ struct MessageBubble: View {
     /// Plain text content of the message, for copy / export actions.
     private var messageText: String {
         message.parts
-            .filter { $0.type == "text" }
-            .compactMap { $0.text }
+            .filter { $0.type == "text" && !$0.isInjected }
+            .compactMap { part -> String? in
+                guard let text = part.text else { return nil }
+                let cleaned = visiblePartText(text, useMarkdown: !isUser)
+                return cleaned.isEmpty ? nil : cleaned
+            }
             .joined(separator: "\n\n")
     }
 
     private var isUser: Bool { message.info.role == "user" }
 
-    private var hasVisibleText: Bool {
-        message.parts.contains { part in
-            guard part.type == "text" else { return false }
-            return !visiblePartText(part.text ?? "", useMarkdown: true).isEmpty
-        }
+    /// Whether this row has anything to draw. Bookkeeping-only messages
+    /// (`compaction`, `debug-state`) and injected context are false, so they
+    /// no longer render as an empty bubble with just a timestamp.
+    private var hasRenderableContent: Bool {
+        Self.shouldRender(
+            in: message,
+            aggregatedThinking: aggregatedThinking,
+            groupedTools: groupedTools,
+            suppressesInlineTools: suppressInlineTools
+        )
     }
 
-    private var hasAnyVisibleContent: Bool {
-        hasVisibleText
+    /// Whether the transcript has anything to draw for this message.
+    ///
+    /// A lone `tool` part never forms a `ToolRunGroup` (groups need more than
+    /// one call), so it must count as visible on its own. Without this a
+    /// tool-only assistant message — `step-start`, `tool`, `step-finish` —
+    /// disappeared entirely.
+    static func shouldRender(
+        in message: MessageRecord,
+        aggregatedThinking: String? = nil,
+        groupedTools: [Part]? = nil,
+        suppressesInlineTools: Bool = false
+    ) -> Bool {
+        let isUser = message.info.role == "user"
+        // User prompts are verbatim; only assistant output has model
+        // bookkeeping lines that get filtered. Using markdown mode for a
+        // prompt could hide a whole bubble ("searching for X (in src)").
+        let hasText = message.parts.contains { part in
+            guard part.type == "text", !part.isInjected else { return false }
+            return !visiblePartText(part.text ?? "", useMarkdown: !isUser).isEmpty
+        }
+        // A member of a multi-call run has its tools drawn once by the
+        // anchor's `ToolRunPanel`; counting the hidden copy here would bring
+        // back a row containing only a timestamp.
+        let hasInlineTool = !suppressesInlineTools && message.parts.contains {
+            !$0.isInjected && $0.type == "tool"
+        }
+        // `step`/`subtask`/`task` are always drawn inline as trace cards.
+        let hasTrace = message.parts.contains {
+            !$0.isInjected && ["step", "subtask", "task"].contains($0.type)
+        }
+        return hasText
             || aggregatedThinking?.isEmpty == false
             || groupedTools?.isEmpty == false
-            || message.parts.contains { $0.type == "file" }
+            || hasInlineTool
+            || hasTrace
+            // A file part is visible even when the server omits `filename`
+            // (some pasted images arrive without one). Requiring a name hid
+            // the whole user message, chip included.
+            || message.parts.contains { !$0.isInjected && $0.type == "file" }
     }
 
     private var usageCapsuleLabel: String? {
@@ -124,10 +167,12 @@ struct MessageBubble: View {
 
     var body: some View {
         Group {
-            if isUser {
-                userMessage
-            } else {
-                assistantMessage
+            if hasRenderableContent {
+                if isUser {
+                    userMessage
+                } else {
+                    assistantMessage
+                }
             }
         }
         .contextMenu {
@@ -190,7 +235,9 @@ struct MessageBubble: View {
 
     private var userBubble: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(message.parts) { part in
+            // Keep the bubble for an attachment-only message: the file chip
+            // is the content, and hiding it would leave an empty row.
+            ForEach(message.parts.filter { !$0.isInjected }) { part in
                 PartView(
                     part: part,
                     useMarkdown: false,
@@ -218,6 +265,9 @@ struct MessageBubble: View {
                 ForEach(message.parts.filter {
                     !(suppressInlineReasoning && $0.type == "reasoning")
                         && !(suppressInlineTools && $0.type == "tool")
+                        && !$0.isInjected
+                        && !($0.type == "reasoning"
+                             && ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }) { part in
                     PartView(
                         part: part,
@@ -227,7 +277,7 @@ struct MessageBubble: View {
                     )
                 }
 
-                if hasAnyVisibleContent {
+                if hasRenderableContent {
                     HStack(spacing: 6) {
                         if let time = message.info.createdDate {
                             Text(messageTimeLabel(time))
@@ -241,8 +291,8 @@ struct MessageBubble: View {
                                 .foregroundStyle(.tertiary)
                                 .monospacedDigit()
                         }
-                        if let metadata = assistantFooterMetadata {
-                            Text(usageCapsuleLabel ?? NSLocalizedString("Usage", comment: "usage capsule"))
+                        if let label = usageCapsuleLabel, let metadata = assistantFooterMetadata {
+                            Text(label)
                                 .font(.system(size: microSize, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 5)
@@ -257,7 +307,7 @@ struct MessageBubble: View {
             .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
             .padding(.vertical, 3)
 
-            if isUser || hasAnyVisibleContent {
+            if isUser || hasRenderableContent {
                 hoverActionRow
             }
         }
@@ -407,8 +457,12 @@ struct MessageBubble: View {
         NSPasteboard.general.clearContents()
         if asMarkdown {
             let markdown = message.parts
-                .filter { $0.type == "text" }
-                .compactMap { $0.text }
+                .filter { $0.type == "text" && !$0.isInjected }
+                .compactMap { part -> String? in
+                    guard let text = part.text else { return nil }
+                    let cleaned = visiblePartText(text, useMarkdown: !isUser)
+                    return cleaned.isEmpty ? nil : cleaned
+                }
                 .joined(separator: "\n\n")
             NSPasteboard.general.setString(markdown, forType: .string)
         } else {
@@ -692,15 +746,27 @@ private struct PartView: View {
         case "step", "subtask", "task":
             TaskTraceCard(part: part)
         case "file":
-            if let filename = part.filename {
-                AttachmentChip(filename: filename, mime: part.mime, urlString: part.url)
-            }
-        case "step-start", "step-finish", "snapshot", "patch":
+            AttachmentChip(
+                filename: part.filename ?? "",
+                mime: part.mime,
+                urlString: part.url
+            )
+        case "step-start", "step-finish", "snapshot", "patch",
+             "compaction", "debug-state":
+            // Server bookkeeping. `compaction` is drawn as a timeline divider
+            // by ChatView; neither has user- or model-authored text, so the
+            // default branch must not print the raw type name.
             EmptyView()
         default:
-            Text(part.text ?? part.type)
-                .font(.system(size: ChatTypography.meta(chatFontSize)))
-                .foregroundStyle(.secondary)
+            // Never print the raw part type: `type` is a protocol field, not
+            // something either side wrote. Unknown parts with no text carry
+            // nothing to show.
+            if let text = part.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !text.isEmpty {
+                Text(text)
+                    .font(.system(size: ChatTypography.meta(chatFontSize)))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

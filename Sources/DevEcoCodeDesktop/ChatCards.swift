@@ -41,7 +41,10 @@ struct ContextMeter: View {
                     .foregroundStyle(tint)
                     .monospacedDigit()
             } else {
-                Text("\(compactTokenCount(used)) tokens")
+                Text(String(
+                    format: NSLocalizedString("%@ tokens", comment: "context usage without a known limit"),
+                    compactTokenCount(used)
+                ))
                     .foregroundStyle(.secondary)
             }
         }

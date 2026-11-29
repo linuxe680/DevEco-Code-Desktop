@@ -17,8 +17,15 @@ final class ToolingStore: ObservableObject {
 
     func connect(baseURL: URL) {
         if let api, api.baseURL == baseURL, loadTask != nil { return }
+        // A response from the previous server must not repopulate this one.
+        generation &+= 1
+        loadTask?.cancel()
+        loadTask = nil
         api = APIClient(baseURL: baseURL)
-        Task { await load() }
+        loadTask = Task { [weak self] in
+            await self?.load()
+            self?.loadTask = nil
+        }
     }
 
     func configureLocation(directory: String?, workspace: String?) {
@@ -26,7 +33,13 @@ final class ToolingStore: ObservableObject {
         self.directory = directory
         self.workspace = workspace
         guard changed, api != nil else { return }
-        Task { await load() }
+        // A project switch must invalidate the fetch already running for the
+        // previous location; its skills/agents belong to another workspace.
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            await self?.load()
+            self?.loadTask = nil
+        }
     }
 
     private var locationQuery: [String: String] {
@@ -94,11 +107,14 @@ final class ToolingStore: ObservableObject {
         operation: (APIClient, [String: String]) async throws -> Void
     ) async {
         guard let api else { return }
+        let current = generation
         errorMessage = nil
         do {
             try await operation(api, locationQuery)
+            guard current == generation, api === self.api else { return }
             await load()
         } catch {
+            guard current == generation, api === self.api else { return }
             errorMessage = UserFacingError.message(error)
         }
     }

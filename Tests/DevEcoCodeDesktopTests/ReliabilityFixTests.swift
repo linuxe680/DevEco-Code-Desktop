@@ -30,6 +30,157 @@ final class ReliabilityFixTests: XCTestCase {
         }
     }
 
+    /// `server.log` is written from the main actor; a 20 KB tail is fine to
+    /// keep, but the log file must not grow without bound across a long run.
+    func testServerLogTailIsBounded() {
+        XCTAssertLessThanOrEqual(ServerManager.maxLogTailCharacters, 64 * 1024)
+    }
+
+    // MARK: Failure detail
+
+    /// `deveco serve` always prints a password warning and a listening banner
+    /// before anything goes wrong. Pasting the tail into the banner showed
+    /// those lines as if they were the failure; only real error lines belong.
+    func testFailureDetailSkipsStartupBanner() {
+        let tail = """
+        Warning: DEVECO_SERVER_PASSWORD is not set; server is unsecured.
+        deveco server listening on http://127.0.0.1:4096
+        Error: listen EADDRINUSE: address already in use 127.0.0.1:4096
+        """
+        XCTAssertEqual(
+            ServerManager.failureDetail(from: tail),
+            "Error: listen EADDRINUSE: address already in use 127.0.0.1:4096"
+        )
+    }
+
+    func testFailureDetailIsNilWhenOnlyBannerWasLogged() {
+        let tail = """
+        Warning: DEVECO_SERVER_PASSWORD is not set; server is unsecured.
+        deveco server listening on http://127.0.0.1:4096
+        """
+        XCTAssertNil(ServerManager.failureDetail(from: tail))
+    }
+
+    func testFailureDetailTrimsAndCapsLongLines() {
+        let long = "Error: " + String(repeating: "x", count: 600)
+        let detail = ServerManager.failureDetail(from: "  \(long)  ")
+        XCTAssertEqual(detail?.count, 300)
+        XCTAssertTrue(detail?.hasPrefix("Error: ") ?? false)
+    }
+
+    /// Node prints the source excerpt, the message, then stack frames. The
+    /// banner used to show the last line (`at ModuleJob.run …`) instead of
+    /// the cause.
+    func testFailureDetailPrefersMessageOverStackFrames() {
+        let tail = """
+        Warning: DEVECO_SERVER_PASSWORD is not set; server is unsecured.
+        deveco server listening on http://127.0.0.1:4096
+        file:///private/tmp/err.mjs:1
+        throw new Error('boom');
+              ^
+
+        Error: boom
+            at file:///private/tmp/err.mjs:1:7
+            at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+            at async node:internal/modules/esm/loader:647:26
+
+        Node.js v24.22.3
+        """
+        XCTAssertEqual(ServerManager.failureDetail(from: tail), "Error: boom")
+    }
+
+    // MARK: Restart gate
+
+    func testRestartGateOnlyOneOwner() {
+        var gate = RestartGate()
+        let first = gate.begin()
+        XCTAssertNotNil(first)
+        XCTAssertNil(gate.begin(), "a second restart must not overlap the first")
+        XCTAssertTrue(gate.owns(first!))
+    }
+
+    func testRestartGateCancelledRestartCannotBoot() {
+        var gate = RestartGate()
+        let token = gate.begin()!
+        // Stop / restore while the restart is waiting for the old process.
+        gate.cancel()
+        XCTAssertFalse(gate.finish(token), "the cancelled restart must not release the gate")
+        XCTAssertFalse(gate.inFlight)
+        // A later, legitimate restart is still allowed.
+        XCTAssertNotNil(gate.begin())
+    }
+
+    func testRestartGateFinishReleasesForNextRestart() {
+        var gate = RestartGate()
+        let token = gate.begin()!
+        XCTAssertTrue(gate.finish(token))
+        XCTAssertFalse(gate.inFlight)
+        XCTAssertNotNil(gate.begin())
+    }
+
+    func testRestartGateStaleTokenCannotFinishNewRestart() {
+        var gate = RestartGate()
+        let stale = gate.begin()!
+        gate.cancel()
+        let current = gate.begin()!
+        XCTAssertFalse(gate.finish(stale))
+        XCTAssertTrue(gate.inFlight)
+        XCTAssertTrue(gate.finish(current))
+    }
+
+    // MARK: Pending request recovery
+
+    /// The refresh snapshot is authoritative, but an SSE card that arrived
+    /// while the GET was in flight must survive and not be duplicated.
+    func testPendingRequestReconciliationKeepsLateArrivals() {
+        let existing = [
+            PermissionRequest(id: "p_late", sessionID: "s1", permission: "bash", patterns: ["a"], action: nil),
+            PermissionRequest(id: "p_answered", sessionID: "s1", permission: "edit", patterns: nil, action: nil),
+        ]
+        let fetched = [
+            PermissionRequest(id: "p_answered", sessionID: "s1", permission: "edit", patterns: nil, action: nil),
+            PermissionRequest(id: "p_offline", sessionID: "s2", permission: "read", patterns: ["b"], action: nil),
+            PermissionRequest(id: "p_offline", sessionID: "s2", permission: "read", patterns: ["b"], action: nil),
+        ]
+
+        let merged = SessionStore.reconcilePendingRequests(
+            existing: existing,
+            fetched: fetched,
+            arrivedDuringFetch: ["p_late"]
+        )
+
+        XCTAssertEqual(merged.map(\.id), ["p_late", "p_answered", "p_offline"])
+    }
+
+    /// When nothing arrived during the fetch the server snapshot replaces the
+    /// old list, so cards answered in another client disappear on reconnect.
+    func testPendingRequestReconciliationDropsStaleCards() {
+        let existing = [
+            UserQuestionRequest(
+                id: "q_stale",
+                sessionID: "s1",
+                questions: [UserQuestionInfo(
+                    question: "Continue?",
+                    header: "Q",
+                    options: [UserQuestionOption(label: "Yes", description: nil)],
+                    multiple: nil,
+                    details: nil,
+                    custom: nil
+                )]
+            )
+        ]
+        let fetched: [UserQuestionRequest] = []
+
+        let merged = SessionStore.reconcilePendingRequests(
+            existing: existing,
+            fetched: fetched,
+            arrivedDuringFetch: []
+        )
+
+        XCTAssertTrue(merged.isEmpty)
+    }
+
+
     func testSSEMultipleFramesMixedTerminators() {
         let stream = EventStream()
         var types: [String] = []

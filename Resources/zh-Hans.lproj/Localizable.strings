@@ -66,6 +66,7 @@
 "Server default" = "服务端默认";
 "Compact" = "压缩";
 "Compacting…" = "压缩中…";
+"Context compacted" = "上下文已压缩";
 "Network error — retrying…" = "网络错误，正在重试…";
 "You" = "我";
 "Thinking" = "思考过程";
@@ -89,6 +90,9 @@
 
 /* Diff 面板 / 代码块 / 附件 */
 "Files: %lld" = "文件数：%lld";
+"%lld models" = "%lld 个模型";
+"%lldk ctx" = "%lldk 上下文";
+"%@ tokens" = "%@ 个 token";
 "Loading diff…" = "正在加载变更…";
 "No file changes in this session." = "本次会话没有文件改动。";
 "Copy code" = "复制代码";
@@ -271,7 +275,7 @@
 "Project usage" = "项目用量";
 "Messages" = "消息";
 "Cost" = "成本";
-"No output for over a minute — press Esc to stop." = "已超过一分钟没有输出 — 按 Esc 可停止。";
+"No output for a while — press Esc to stop." = "已较长时间没有输出 — 按 Esc 可停止。";
 
 /* 审批模式 */
 
@@ -341,6 +345,7 @@
 "Memory Read" = "读取记忆";
 "Memory Search" = "搜索记忆";
 "Memory Write" = "写入记忆";
+"Memory Delete" = "删除记忆";
 "Skill" = "技能";
 
 /* 新会话引导 */
@@ -425,6 +430,7 @@
 "Queued attachments" = "排队消息附件";
 
 "New session" = "新建会话";
+"Recovered draft" = "已恢复的草稿";
 "Search in conversation (⌘F)" = "在会话中搜索（⌘F）";
 
 /* 二次审计补齐 */
@@ -469,6 +475,9 @@
 "deveco serve did not become healthy. %@" = "deveco serve 启动后健康检查未通过。%@";
 
 /* 批量清理 */
+"deveco serve did not become healthy. Check the server log for details." = "deveco serve 启动后健康检查未通过。请查看服务日志了解详情。";
+
+/* 批量清理 */
 "deveco serve could not find Node.js. Set the Node.js path in Settings → Server. Auto-detected: %@." = "deveco serve 找不到 Node.js。请在“设置 → 服务”中指定 Node.js 路径。自动探测结果：%@。";
 
 /* 批量清理 */
@@ -476,6 +485,9 @@
 
 /* 批量清理 */
 "deveco serve exited. %@" = "deveco serve 已退出。%@";
+
+/* 批量清理 */
+"deveco serve exited. Check the server log for details." = "deveco serve 已退出。请查看服务日志了解详情。";
 
 /* 批量清理 */
 "ditto timed out after %ds" = "ditto 在 %d 秒后超时";
@@ -644,6 +656,9 @@
 "Show details" = "显示详情";
 "Copy details" = "复制详情";
 "The selected model is no longer available on the server." = "所选模型已不在服务端可用。";
+"This conversation is no longer available on the server. Your draft was kept — start a new session to send it." = "该会话已不在服务端。草稿已保留——请新建会话后再发送。";
+"This conversation is no longer available on the server." = "该会话已不在服务端。";
+"Your draft was kept. Start a new session to send it." = "草稿已保留。请新建会话后再发送。";
 "Free space" = "可用空间";
 "Context window usage — click for breakdown" = "上下文窗口用量 — 点击查看详情";
 "Update CLI" = "更新 CLI";

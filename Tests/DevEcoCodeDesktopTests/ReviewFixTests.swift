@@ -77,6 +77,24 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual((object["parts"] as? [[String: Any]])?.first?["text"] as? String, "hello")
     }
 
+    func testPromptRequestBodyOmitsEmptyTextPartForAttachmentOnlyPrompt() throws {
+        let prompt = PromptSnapshot(
+            text: "",
+            model: nil,
+            variant: nil,
+            attachments: [PendingAttachment(
+                mime: "image/png",
+                filename: "shot.png",
+                url: "data:image/png;base64,AA==",
+                thumbnail: nil
+            )]
+        )
+        let json = try XCTUnwrap(SessionStore.promptRequestBody(prompt)).jsonObject() as? [String: Any]
+        let parts = try XCTUnwrap(json?["parts"] as? [[String: Any]])
+        XCTAssertEqual(parts.count, 1)
+        XCTAssertEqual(parts.first?["type"] as? String, "file")
+    }
+
     // MARK: - SSE response policy
 
     func testSSERejectsBadStatusAndNonEventStreamContent() {

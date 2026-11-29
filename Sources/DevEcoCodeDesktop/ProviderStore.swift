@@ -53,6 +53,10 @@ final class ProviderStore: ObservableObject {
     /// by `load()` must not be overwritten by an older fetch already running
     /// (load fetches config/catalog/models in parallel).
     private var loadGeneration = 0
+    /// Bumped only when the server connection changes. Mutations use this so
+    /// a concurrent refresh cannot make a successful PATCH look like a
+    /// failure, while a response from the previous server is still dropped.
+    private var connectionGeneration = 0
 
     private func rebuildModelLookup() {
         fuzzyNameCache.removeAll()
@@ -162,8 +166,10 @@ final class ProviderStore: ObservableObject {
 
     func loadSavedPermissions() async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
             let response: SavedPermissionResponse = try await api.get("api/permission/saved")
+            guard generation == connectionGeneration, api === self.api else { return }
             savedPermissions = response.data ?? []
             // 服务端是"Always allow"规则的唯一真相：用服务端列表覆盖客户端缓存，
             // 避免用户在设置页撤销后客户端仍按旧规则自动放行。
@@ -176,6 +182,7 @@ final class ProviderStore: ObservableObject {
             AppSettings.savedPermissionRules = rules
             NotificationCenter.default.post(name: .savedPermissionsDidChange, object: nil)
         } catch {
+            guard generation == connectionGeneration, api === self.api else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
@@ -183,10 +190,13 @@ final class ProviderStore: ObservableObject {
     /// Revokes an "Always allow" rule.
     func deleteSavedPermission(_ saved: SavedPermission) async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
             try await api.delete("api/permission/saved/\(saved.id)")
+            guard generation == connectionGeneration, api === self.api else { return }
             await loadSavedPermissions()
         } catch {
+            guard generation == connectionGeneration, api === self.api else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
@@ -194,6 +204,7 @@ final class ProviderStore: ObservableObject {
     func connect(baseURL: URL) {
         if let api, api.baseURL == baseURL, loadTask != nil { return }
         api = APIClient(baseURL: baseURL)
+        connectionGeneration &+= 1
         loadGeneration &+= 1
         loadTask = Task { [weak self] in
             await self?.load()
@@ -203,6 +214,7 @@ final class ProviderStore: ObservableObject {
 
     func disconnect() {
         api = nil
+        connectionGeneration &+= 1
         loadGeneration &+= 1
         loadTask?.cancel()
         loadTask = nil
@@ -231,6 +243,7 @@ final class ProviderStore: ObservableObject {
             providers = providerObjects.compactMap { ProviderEntry.parse(id: $0.key, value: $0.value) }
                 .sorted { $0.id < $1.id }
         } catch {
+            guard generation == loadGeneration, api === self.api else { return }
             errorMessage = UserFacingError.message(error)
         }
         do {
@@ -238,6 +251,7 @@ final class ProviderStore: ObservableObject {
             guard generation == loadGeneration, api === self.api else { return }
             catalog = response.all.sorted { $0.displayName < $1.displayName }
         } catch {
+            guard generation == loadGeneration, api === self.api else { return }
             errorMessage = UserFacingError.message(error)
         }
         do {
@@ -262,6 +276,7 @@ final class ProviderStore: ObservableObject {
 
     func save(_ provider: ProviderEntry) async -> Bool {
         guard let api else { return false }
+        let generation = connectionGeneration
         isSaving = true
         defer { isSaving = false }
         var providerObjects = rawConfig["provider"]?.objectValue ?? [:]
@@ -269,9 +284,11 @@ final class ProviderStore: ObservableObject {
         do {
             let body = ["provider": JSONValue.object(providerObjects)]
             let _: JSONValue = try await api.patch("config", body: body.jsonData())
+            guard generation == connectionGeneration, api === self.api else { return false }
             await load()
             return true
         } catch {
+            guard generation == connectionGeneration, api === self.api else { return false }
             errorMessage = UserFacingError.message(error)
             return false
         }
@@ -317,6 +334,7 @@ final class ProviderStore: ObservableObject {
 
     func delete(_ provider: ProviderEntry) async {
         guard let api else { return }
+        let generation = connectionGeneration
         var providerObjects = rawConfig["provider"]?.objectValue ?? [:]
         providerObjects.removeValue(forKey: provider.id)
         var body: [String: JSONValue] = ["provider": JSONValue.object(providerObjects)]
@@ -334,8 +352,10 @@ final class ProviderStore: ObservableObject {
         }
         do {
             let _: JSONValue = try await api.patch("config", body: JSONValue.object(body).jsonData())
+            guard generation == connectionGeneration, api === self.api else { return }
             await load()
         } catch {
+            guard generation == connectionGeneration, api === self.api else { return }
             defaultModel = previousDefault
             errorMessage = UserFacingError.message(error)
         }
@@ -343,11 +363,14 @@ final class ProviderStore: ObservableObject {
 
     func setDefaultModel(_ model: String) async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
             let body = ["model": JSONValue.string(model)]
             let _: JSONValue = try await api.patch("config", body: body.jsonData())
+            guard generation == connectionGeneration, api === self.api else { return }
             defaultModel = model
         } catch {
+            guard generation == connectionGeneration, api === self.api else { return }
             errorMessage = UserFacingError.message(error)
         }
     }

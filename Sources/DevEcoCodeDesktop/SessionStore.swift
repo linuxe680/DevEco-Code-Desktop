@@ -118,7 +118,23 @@ final class SessionStore: ObservableObject {
     /// File changes of the selected session, from session.diff / GET session/{id}/diff.
     @Published var diffs: [FileDiff] = []
     @Published var isLoadingDiff = false
-    @Published var isCompacting = false
+    /// Compaction is a per-session operation: switching conversations while
+    /// one is still running must not clear the other's in-progress state.
+    @Published private var compactingSessionIDs: Set<String> = []
+    var isCompacting: Bool {
+        get {
+            guard let id = selectedSessionID else { return false }
+            return compactingSessionIDs.contains(id)
+        }
+        set {
+            guard let id = selectedSessionID else { return }
+            if newValue {
+                compactingSessionIDs.insert(id)
+            } else {
+                compactingSessionIDs.remove(id)
+            }
+        }
+    }
     /// Pending "agent asks the user" requests, from question.asked events.
     @Published var pendingQuestions: [UserQuestionRequest] = [] {
         didSet { pendingRequestsRevision &+= 1 }
@@ -155,6 +171,11 @@ final class SessionStore: ObservableObject {
     private var dismissedQuestionIDs: [String: Date] = [:]
     private static let questionTombstoneTTL: TimeInterval = 10
     private static let maxQuestionTombstones = 256
+    /// Same idea for permission replies: a refresh that races the reply must
+    /// not put an already-answered permission card back on screen.
+    private var dismissedPermissionIDs: [String: Date] = [:]
+    private static let permissionTombstoneTTL: TimeInterval = 30
+    private static let maxPermissionTombstones = 256
     /// Current git branch of the project (GET /vcs + vcs.branch.updated).
     @Published var vcsBranch: String?
     /// Aggregated usage for the project (GET /stats/usage).
@@ -185,6 +206,31 @@ final class SessionStore: ObservableObject {
     /// Last time streaming activity (delta/updated) reached the store —
     /// drives the stuck-detection hint in the generating indicator.
     @Published private(set) var lastStreamActivity = Date()
+    /// Activity is per session: a busy background conversation must not keep
+    /// resetting the visible session's stall timer.
+    private var lastStreamActivityBySession: [String: Date] = [:]
+    /// A tool can legitimately run for minutes without producing text deltas.
+    /// The stuck hint uses this threshold so it only flags a silent stream.
+    static let streamStallThreshold: TimeInterval = 90
+    var isStreamStalled: Bool {
+        guard isSending, retryInfo == nil else { return false }
+        return Date().timeIntervalSince(lastStreamActivity) > Self.streamStallThreshold
+    }
+
+    private func noteStreamActivity(for sessionID: String) {
+        let now = Date()
+        lastStreamActivityBySession[sessionID] = now
+        if sessionID == selectedSessionID {
+            lastStreamActivity = now
+        }
+    }
+
+    func setLastStreamActivityForTesting(_ date: Date, for sessionID: String) {
+        lastStreamActivityBySession[sessionID] = date
+        if sessionID == selectedSessionID {
+            lastStreamActivity = date
+        }
+    }
     /// Attachments queued for the next prompt (pasted images as data URLs,
     /// project-local files as file URLs).
     @Published private(set) var attachments: [PendingAttachment] = []
@@ -418,6 +464,9 @@ final class SessionStore: ObservableObject {
 
     private var api: APIClient?
     var apiForTools: APIClient? { api }
+    /// The sidebar keeps its rows across a disconnect so the user can still
+    /// read them; the composer must not pretend it can send.
+    var isConnected: Bool { api != nil }
     func setToolError(_ message: String) { errorMessage = message }
     var fallbackDirectory: String?
     var currentDirectory: String? {
@@ -445,6 +494,10 @@ final class SessionStore: ObservableObject {
     private var messageCacheCharacters = 0
 
     private func cacheMessages(_ messages: [MessageRecord], for id: String) {
+        // A snapshot that lands after the delete must not re-create the
+        // per-session cache entry (it would leak memory and make a later
+        // session with the same id show a stale transcript).
+        guard !isDeleted(id) else { return }
         let characters = messages.reduce(0) { total, message in
             total + message.parts.reduce(0) { $0 + ($1.text?.count ?? 0) }
         }
@@ -497,6 +550,35 @@ final class SessionStore: ObservableObject {
     /// A Stop request must invalidate every already-scheduled retry even if
     /// `finishRun` clears the abort flag before the timer wakes up.
     private var abortGenerationBySession: [String: Int] = [:]
+    /// Sessions removed from this store. A `prompt_async`/`abort`/snapshot
+    /// task can outlive the delete that invalidated it; these tombstones let
+    /// the late continuation distinguish "still exists, just not selected"
+    /// from "deleted, never send or recreate local state for it".
+    ///
+    /// Kept separately from `sessions` because tests and the optimistic create
+    /// path use a selected id before the server list contains it. Tombstones
+    /// live for the current server connection and are cleared on disconnect:
+    /// a restored data directory can legitimately reuse an id.
+    private var deletedSessionIDs: Set<String> = []
+    /// A selected session that dropped out of the server's list snapshot.
+    /// The selection and draft are kept on purpose, but sending to it would
+    /// 404 and clear the composer, so `send()` refuses until it returns or
+    /// the user picks another conversation.
+    @Published private var vanishedSelectedSessionID: String?
+    /// True while the selected row exists only as a local placeholder: the
+    /// server's latest list did not contain it. The pane must say so instead
+    /// of offering the "start a conversation" starter prompts.
+    var isSelectedSessionVanished: Bool {
+        guard let id = selectedSessionID else { return false }
+        return vanishedSelectedSessionID == id
+    }
+    /// Monotonic request id for `refresh()`. Only the newest snapshot may
+    /// replace the session list; an older response can predate a deletion.
+    private var refreshGeneration: UInt64 = 0
+    /// Bumps on every server connect/disconnect. Project-wide snapshots (VCS,
+    /// usage, commands, agreement) have no session id to compare, so they use
+    /// this to drop responses that belong to a previous server.
+    private var connectionGeneration: UInt64 = 0
     /// Test-only hook: mirrors a scheduled auto retry without making a real
     /// network request. Returns whether the retry survived generation checks.
     func testAutoRetrySurvives(sessionID: String, generation: Int) -> Bool {
@@ -518,6 +600,26 @@ final class SessionStore: ObservableObject {
 
     func finishRunForTesting(_ sessionID: String) {
         finishRun(sessionID)
+    }
+
+    func markSessionDeletedForTesting(_ sessionID: String) {
+        applyDeletion(of: sessionID)
+    }
+
+    func isSessionDeletedForTesting(_ sessionID: String) -> Bool {
+        deletedSessionIDs.contains(sessionID)
+    }
+
+    func forgetVanishedSessionForTesting(_ sessionID: String) {
+        forgetVanishedSession(sessionID)
+    }
+
+    func isPermissionReplyDismissedForTesting(_ requestID: String) -> Bool {
+        dismissedPermissionIDs[requestID] != nil
+    }
+
+    private func isDeleted(_ sessionID: String) -> Bool {
+        deletedSessionIDs.contains(sessionID)
     }
     /// Drafts stashed per session so switching preserves in-progress text.
     private var draftsBySession: [String: String] = AppSettings.sessionDrafts
@@ -661,7 +763,21 @@ final class SessionStore: ObservableObject {
         retryTask?.cancel()
         retryTask = nil
         reconnectGeneration &+= 1
+        // A refresh from the previous API client may still be in flight; its
+        // snapshot belongs to the old server and must not replace this one.
+        refreshGeneration &+= 1
+        connectionGeneration &+= 1
         api = APIClient(baseURL: baseURL)
+        // A snapshot task from the previous server would otherwise be reused
+        // by the next loadMessages() call (tasks are coalesced by session id)
+        // and paint the old server's transcript into the new connection.
+        messageLoadTasks.values.forEach { $0.cancel() }
+        messageLoadTasks = [:]
+        pendingDeltas.removeAll()
+        pendingDeltaAttempts.removeAll()
+        deltaFlushGeneration &+= 1
+        deltaFlushTask?.cancel()
+        deltaFlushTask = nil
         reconnectAttempts = 0
         isReconnecting = false
         streamRejected = false
@@ -689,6 +805,18 @@ final class SessionStore: ObservableObject {
             api = APIClient(baseURL: currentURL)
         }
         guard let api else { return }
+        // The server may have restarted as a new process on the same port.
+        // Snapshots requested from the old process must not be reused or
+        // painted into the new connection.
+        connectionGeneration &+= 1
+        refreshGeneration &+= 1
+        messageLoadTasks.values.forEach { $0.cancel() }
+        messageLoadTasks = [:]
+        pendingDeltas.removeAll()
+        pendingDeltaAttempts.removeAll()
+        deltaFlushGeneration &+= 1
+        deltaFlushTask?.cancel()
+        deltaFlushTask = nil
         streamRejected = false
         errorMessage = nil
         isReconnecting = false
@@ -697,6 +825,9 @@ final class SessionStore: ObservableObject {
         retryTask = nil
         reconnectGeneration &+= 1
         eventStream.connect(baseURL: api.baseURL)
+        Task { await refresh() }
+        Task { await loadMessages() }
+        Task { await refreshPendingRequests() }
     }
 
     /// The live server's URL is published by ServerManager; SessionStore does
@@ -710,8 +841,10 @@ final class SessionStore: ObservableObject {
     /// 避免设置页撤销后客户端仍按旧规则自动放行。
     private func syncSavedPermissionsFromServer() async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
             let response: SavedPermissionResponse = try await api.get("api/permission/saved")
+            guard generation == connectionGeneration, api === self.api else { return }
             let rules = (response.data ?? []).compactMap { saved -> String? in
                 let action = saved.action ?? ""
                 let resource = saved.resource ?? ""
@@ -728,9 +861,19 @@ final class SessionStore: ObservableObject {
     func disconnect() {
         api = nil
         eventStream.disconnect()
+        // In-flight responses from the old server must not repopulate the UI
+        // after the connection is gone (the next server may reuse the same
+        // session ids from a restored data directory).
+        refreshGeneration &+= 1
+        connectionGeneration &+= 1
+        // Tombstones only guard against in-flight work from *this* server
+        // connection. A restored data directory can legitimately contain the
+        // same id, so a reconnect starts with a clean slate.
+        deletedSessionIDs.removeAll()
+        vanishedSelectedSessionID = nil
         selectedSessionID = nil
         errorMessage = nil
-        isCompacting = false
+        compactingSessionIDs.removeAll()
         needsConsent = false
         productAgreement = nil
         isAcceptingConsent = false
@@ -755,6 +898,7 @@ final class SessionStore: ObservableObject {
         deltaFlushTask?.cancel()
         deltaFlushTask = nil
         lastStreamActivity = Date()
+        lastStreamActivityBySession.removeAll()
         notifiedPermissionIDs.removeAll()
         activeSessionIDs = []
         abortingSessionIDs = []
@@ -769,16 +913,18 @@ final class SessionStore: ObservableObject {
         autoRetryTasksBySession.values.forEach { $0.cancel() }
         autoRetryTasksBySession = [:]
         clearMessageCache()
-        sessions = []
         messages = []
         isLoadingMessages = false
         pendingPermissions = []
         pendingQuestions = []
         questionDrafts = [:]
+        dismissedQuestionIDs.removeAll()
+        dismissedPermissionIDs.removeAll()
         inlineErrorsBySession = [:]
         unreadSessionIDs = []
         todos = []
         diffs = []
+        childSessions = []
         retryInfoBySession = [:]
         vcsBranch = nil
         usage = nil
@@ -787,16 +933,63 @@ final class SessionStore: ObservableObject {
     }
 
     var selectedSession: Session? {
-        sessions.first { $0.id == selectedSessionID }
+        guard let selectedSessionID else { return nil }
+        if let live = sessions.first(where: { $0.id == selectedSessionID }) {
+            return live
+        }
+        // The row can be missing from a temporarily short server snapshot
+        // while its draft is still open. Keep a placeholder so the composer
+        // and its per-session state do not collapse to "no session selected".
+        return Session(
+            id: selectedSessionID,
+            title: NSLocalizedString("Recovered draft", comment: ""),
+            directory: nil,
+            time: nil,
+            revert: nil
+        )
+    }
+
+    /// After a selected row reappears in the server list, `refresh()` must
+    /// re-fetch its transcript only when nothing is painted and no snapshot
+    /// is already in flight. Reloading over a live transcript would flash the
+    /// cached copy; reloading while loading would duplicate the request.
+    nonisolated static func shouldReloadAfterRecovery(
+        recovered: String,
+        selected: String?,
+        messagesEmpty: Bool,
+        isLoading: Bool
+    ) -> Bool {
+        recovered == selected && messagesEmpty && !isLoading
     }
 
     func refresh() async {
         guard let api else { return }
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
         do {
-            sessions = try await api.get("session")
+            let fetched: [Session] = try await api.get("session")
+            // An older response may have been read before a deletion or a
+            // newer refresh; never let it replace the current list.
+            guard generation == refreshGeneration, api === self.api else { return }
+            let previousIDs = Set(sessions.map(\.id))
+            sessions = fetched.filter { !isDeleted($0.id) }
             reconcileClientTitles()
             let ids = Set(sessions.map(\.id))
+            // The session came back (restore, slow snapshot): the placeholder
+            // guard must stop blocking sends.
+            var recoveredSelectedSession: String?
+            if let vanished = vanishedSelectedSessionID, ids.contains(vanished) {
+                vanishedSelectedSessionID = nil
+                recoveredSelectedSession = vanished
+            }
+            // A session can vanish without a local delete: removed in another
+            // client, or the server's data directory was restored. Its run
+            // state, polling loop and unread badge must not outlive the row.
+            for id in previousIDs.subtracting(ids) {
+                forgetVanishedSession(id)
+            }
             sessionStatuses = sessionStatuses.filter { ids.contains($0.key) }
+            lastStreamActivityBySession = lastStreamActivityBySession.filter { ids.contains($0.key) }
             unreadSessionIDs.formIntersection(ids)
             inlineErrorsBySession = inlineErrorsBySession.filter { ids.contains($0.key) }
             // Drop per-session picks for deleted sessions.
@@ -807,7 +1000,6 @@ final class SessionStore: ObservableObject {
                 AppSettings.sessionModels = modelsBySession
                 AppSettings.sessionVariants = variantsBySession
             }
-            persistCache()
             // A session that never had an explicit local pick follows the
             // model the server remembered for it. Re-apply that after refresh
             // so reopening the app does not silently fall back to the global
@@ -819,13 +1011,32 @@ final class SessionStore: ObservableObject {
                selectedModel != serverModel {
                 selectedModel = serverModel
             }
-            // Open on the most recent conversation instead of a dead input.
-            if selectedSessionID == nil || !ids.contains(selectedSessionID ?? "") {
-                if sessions.isEmpty { selectedSessionID = nil }
+            // A selected session that is missing from this snapshot keeps the
+            // selection and composer draft: the list can be briefly short
+            // (server restart, paginated refresh) and dropping the draft here
+            // threw away what the user was typing. `forgetVanishedSession`
+            // already cleared its transcript and run state.
+            if selectedSessionID == nil {
                 autoSelectRecentSession()
             }
+            // `forgetVanishedSession` blanked the transcript when the row was
+            // missing. Nothing else reloads it after the row returns, so the
+            // pane would keep showing "Start a conversation" for a session
+            // that still has history.
+            if let recovered = recoveredSelectedSession,
+               Self.shouldReloadAfterRecovery(
+                   recovered: recovered,
+                   selected: selectedSessionID,
+                   messagesEmpty: messages.isEmpty,
+                   isLoading: isLoadingMessages
+               ) {
+                Task { await loadMessages(for: recovered) }
+            }
+            // Persist only after the selection points at a live session.
+            persistCache()
             Task { await loadUsage() }
         } catch {
+            guard generation == refreshGeneration, api === self.api else { return }
             guard case .status(404, _) = error as? APIError else {
                 errorMessage = UserFacingError.message(error)
                 return
@@ -837,13 +1048,84 @@ final class SessionStore: ObservableObject {
     /// closed (SSE is only live while connected, so restarts miss them).
     func refreshPendingRequests() async {
         guard let api else { return }
+        let generation = connectionGeneration
+        let questionsAtStart = Set(pendingQuestions.map(\.id))
+        let permissionsAtStart = Set(pendingPermissions.map(\.id))
         do {
             let pending: [UserQuestionRequest] = try await api.get("question")
-            pendingQuestions = pending
+            guard generation == connectionGeneration, api === self.api else { return }
+            // The server may still report a request for a session deleted
+            // locally while this fetch was in flight.
+            let visibleQuestions = pending.filter { request in
+                guard !isDeleted(request.sessionID) else { return false }
+                guard let dismissedAt = dismissedQuestionIDs[request.id] else { return true }
+                return Date().timeIntervalSince(dismissedAt) >= Self.questionTombstoneTTL
+            }
+            pendingQuestions = Self.reconcilePendingRequests(
+                existing: pendingQuestions,
+                fetched: visibleQuestions,
+                arrivedDuringFetch: Set(pendingQuestions.map(\.id))
+                    .subtracting(questionsAtStart)
+            )
         } catch {
             // Non-fatal: the stream will deliver new asks, and the transcript
             // still shows the tool call awaiting an answer.
         }
+        do {
+            let pending: [PermissionRequest] = try await api.get("permission")
+            guard generation == connectionGeneration, api === self.api else { return }
+            let visible = pending.filter { request in
+                guard !isDeleted(request.sessionID) else { return false }
+                guard let dismissedAt = dismissedPermissionIDs[request.id] else { return true }
+                return Date().timeIntervalSince(dismissedAt) >= Self.permissionTombstoneTTL
+            }
+            // "Always allow" is client-side; a request restored from the
+            // server must be approved automatically, just like an SSE ask.
+            var actionable: [PermissionRequest] = []
+            for request in visible {
+                if matchesSavedPermission(request) {
+                    reply(to: request, reply: "once")
+                } else {
+                    actionable.append(request)
+                }
+            }
+            let merged = Self.reconcilePendingRequests(
+                existing: pendingPermissions,
+                fetched: actionable,
+                arrivedDuringFetch: Set(pendingPermissions.map(\.id))
+                    .subtracting(permissionsAtStart)
+            )
+            let newRequests = merged.filter { request in
+                !pendingPermissions.contains(where: { $0.id == request.id })
+            }
+            pendingPermissions = merged
+            if let newest = newRequests.last {
+                // A restored card the user can already see does not need a
+                // delayed "permission needed" notification.
+                if newest.sessionID != selectedSessionID {
+                    schedulePermissionNotification(for: newest)
+                }
+            }
+        } catch {
+            // Same as above: SSE remains the primary path for new requests.
+        }
+    }
+
+    /// The server list is authoritative, but an SSE event may insert a card
+    /// while the fetch is in flight. Keep only those late arrivals; stale
+    /// cards answered elsewhere disappear on refresh. Order is preserved and
+    /// ids are de-duplicated.
+    nonisolated static func reconcilePendingRequests<T: Identifiable>(
+        existing: [T],
+        fetched: [T],
+        arrivedDuringFetch: Set<String>
+    ) -> [T] where T.ID == String {
+        var merged = existing.filter { arrivedDuringFetch.contains($0.id) }
+        var seen = Set(merged.map(\.id))
+        for request in fetched where seen.insert(request.id).inserted {
+            merged.append(request)
+        }
+        return merged
     }
 
     /// Persists the session list and selection so restarts open instantly.
@@ -900,17 +1182,27 @@ final class SessionStore: ObservableObject {
             errorMessage = NSLocalizedString("Not connected yet — wait for the server to start.", comment: "")
             return
         }
+        let generation = connectionGeneration
         let localizedTitle = NSLocalizedString("New session", comment: "")
         let body = ["title": localizedTitle]
         Task {
             do {
                 var session: Session = try await api.post("session", body: try body.jsonData())
+                // A reconnect may have swapped the API client while the POST
+                // was in flight; the old server's session does not belong in
+                // the new server's sidebar.
+                guard generation == connectionGeneration, api === self.api else { return }
+                // A list refresh that started before this POST cannot contain
+                // the new session; letting it land would drop the row we are
+                // about to select.
+                refreshGeneration &+= 1
                 if session.title != localizedTitle {
                     session.title = localizedTitle
                 }
                 sessions.insert(session, at: 0)
                 select(session.id)
             } catch {
+                guard generation == connectionGeneration, api === self.api else { return }
                 errorMessage = UserFacingError.message(error)
             }
         }
@@ -922,7 +1214,9 @@ final class SessionStore: ObservableObject {
     }
 
     func select(_ id: String) {
+        guard !isDeleted(id) else { return }
         guard selectedSessionID != id else { return }
+        if vanishedSelectedSessionID != id { vanishedSelectedSessionID = nil }
         let oldDraft = draft
         if let old = selectedSessionID {
             // Background fallback polling only serves the visible transcript;
@@ -941,6 +1235,7 @@ final class SessionStore: ObservableObject {
         }
         unreadSessionIDs.remove(id)
         selectedSessionID = id
+        lastStreamActivity = lastStreamActivityBySession[id] ?? Date()
         if let tab = workPanelTabBySession[id] { workPanelTab = tab }
         persistCache()
         // 后台会话空闲时已抓过快照，先展示它，避免空白闪烁。
@@ -948,6 +1243,8 @@ final class SessionStore: ObservableObject {
         isLoadingMessages = true
         todos = []
         diffs = []
+        isLoadingDiff = false
+        childSessions = []
         pendingDeltas.removeAll()
         pendingDeltaAttempts.removeAll()
         draft = draftsBySession[id] ?? ""
@@ -1053,9 +1350,12 @@ final class SessionStore: ObservableObject {
 
     func loadTodos() async {
         guard let api, let id = selectedSessionID else { return }
+        guard !isDeleted(id) else { return }
+        let generation = connectionGeneration
         do {
             let fetched: [TodoItem] = try await api.get("session/\(id)/todo")
-            guard id == selectedSessionID else { return }
+            guard generation == connectionGeneration, api === self.api,
+                  id == selectedSessionID, !isDeleted(id) else { return }
             todos = fetched
         } catch {
             // Todos are optional decoration; ignore fetch failures quietly.
@@ -1064,42 +1364,67 @@ final class SessionStore: ObservableObject {
 
     func loadDiff() async {
         guard let api, let id = selectedSessionID else { return }
+        guard !isDeleted(id) else { return }
+        let generation = connectionGeneration
         isLoadingDiff = true
-        defer { isLoadingDiff = false }
+        defer {
+            if id == selectedSessionID { isLoadingDiff = false }
+        }
         do {
             let fetched: [FileDiff] = try await api.get("session/\(id)/diff")
-            guard id == selectedSessionID else { return }
+            guard generation == connectionGeneration, api === self.api,
+                  id == selectedSessionID, !isDeleted(id) else { return }
             diffs = fetched
         } catch {
+            guard generation == connectionGeneration, api === self.api,
+                  id == selectedSessionID, !isDeleted(id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
 
     func loadVCS() async {
         guard let api else { return }
+        let generation = connectionGeneration
+        let directory = currentDirectory
         do {
             let status: [VcsStatus] = try await api.get("vcs/status", query: vcsQuery())
             let diffs: [VcsDiff] = try await api.get("vcs/diff", query: vcsQuery(mode: "git"))
+            // A project/session switch while the request was in flight must
+            // not show the previous project's working tree in this one.
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  directory == currentDirectory else { return }
             vcsStatus = status
             vcsDiffs = diffs
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  directory == currentDirectory else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
 
     func applyVCSPatch(_ patch: String) async -> Bool {
         guard let api else { return false }
+        let generation = connectionGeneration
+        let directory = currentDirectory
         do {
             let response: VcsApplyResponse = try await api.post(
                 "vcs/apply",
                 query: vcsQuery(),
                 body: try VcsApplyRequest(patch: patch).jsonData()
             )
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  directory == currentDirectory else { return false }
             guard response.applied else { return false }
             await loadVCS()
             await loadDiff()
             return true
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  directory == currentDirectory else { return false }
             errorMessage = UserFacingError.message(error)
             return false
         }
@@ -1107,12 +1432,19 @@ final class SessionStore: ObservableObject {
 
     func loadChildSessions() async {
         guard let api, let id = selectedSessionID else { return }
+        guard !isDeleted(id) else { return }
+        let generation = connectionGeneration
         do {
             let query = APIClient.locationQuery(directory: currentDirectory, workspace: nil)
             let fetched: [Session] = try await api.get("session/\(id)/children", query: query)
-            guard selectedSessionID == id else { return }
+            guard generation == connectionGeneration, api === self.api,
+                  selectedSessionID == id, !isDeleted(id) else { return }
             childSessions = fetched
         } catch {
+            // A stale failure for the previous conversation must not clear
+            // the new conversation's child list or raise its own error.
+            guard generation == connectionGeneration, api === self.api,
+                  selectedSessionID == id, !isDeleted(id) else { return }
             childSessions = []
             errorMessage = UserFacingError.message(error)
         }
@@ -1122,6 +1454,7 @@ final class SessionStore: ObservableObject {
         guard let api, let id = selectedSessionID,
               let model = selectedModel,
               let slash = model.firstIndex(of: "/") else { return }
+        let generation = connectionGeneration
         let providerID = String(model[model.startIndex..<slash])
         let modelID = String(model[model.index(after: slash)...])
         guard !providerID.isEmpty, !modelID.isEmpty else { return }
@@ -1132,28 +1465,48 @@ final class SessionStore: ObservableObject {
                 auto: true
             )
             _ = try await api.post("session/\(id)/summarize", body: try request.jsonData()) as Bool
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  id == selectedSessionID,
+                  !isDeleted(id) else { return }
             await loadMessages()
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  id == selectedSessionID,
+                  !isDeleted(id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
 
     func shareSelectedSession() async {
         guard let api, let id = selectedSessionID else { return }
+        let generation = connectionGeneration
         do {
             let updated: Session = try await api.post("session/\(id)/share", body: nil)
+            guard generation == connectionGeneration, api === self.api else { return }
             upsert(updated)
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  id == selectedSessionID,
+                  !isDeleted(id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
 
     func unshareSelectedSession() async {
         guard let api, let id = selectedSessionID else { return }
+        let generation = connectionGeneration
         do {
             let updated: Session = try await api.delete("session/\(id)/share")
+            guard generation == connectionGeneration, api === self.api else { return }
             upsert(updated)
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  id == selectedSessionID,
+                  !isDeleted(id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
@@ -1162,40 +1515,71 @@ final class SessionStore: ObservableObject {
     /// Verified live: only the bare route exists in deveco 0.3.0 — the /api/
     /// variant answers 503.
     func compact() async {
-        guard let api, let id = selectedSessionID, !isCompacting else { return }
-        isCompacting = true
-        defer { isCompacting = false }
+        guard let api, let id = selectedSessionID,
+              !compactingSessionIDs.contains(id) else { return }
+        let generation = connectionGeneration
+        compactingSessionIDs.insert(id)
+        defer { compactingSessionIDs.remove(id) }
         do {
             try await api.postNoContent("session/\(id)/compact")
-            await loadMessages()
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  !isDeleted(id) else { return }
+            if id == selectedSessionID {
+                await loadMessages()
+            }
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  id == selectedSessionID,
+                  !isDeleted(id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
 
     /// Rolls the session back to just before the given message.
-    func revert(to message: MessageRecord) async {
-        guard let api, let id = selectedSessionID else { return }
+    @discardableResult
+    func revert(to message: MessageRecord) async -> Bool {
+        guard let api, let id = selectedSessionID else { return false }
+        let generation = connectionGeneration
         do {
             let body = ["messageID": message.id]
             let updated: Session = try await api.post("session/\(id)/revert", body: try body.jsonData())
+            guard generation == connectionGeneration, api === self.api else { return false }
+            guard !isDeleted(id) else { return false }
             upsert(updated)
+            guard id == selectedSessionID else { return true }
             await loadMessages()
             // The rollback changes the file set; stale diffs/todos mislead.
             Task { await loadDiff() }
             Task { await loadTodos() }
+            return true
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  id == selectedSessionID,
+                  !isDeleted(id) else { return false }
             errorMessage = UserFacingError.message(error)
+            return false
         }
     }
 
     func unrevert() async {
         guard let api, let id = selectedSessionID else { return }
+        let generation = connectionGeneration
         do {
             try await api.postNoContent("session/\(id)/unrevert")
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  !isDeleted(id) else { return }
             await refresh()
+            guard id == selectedSessionID, !isDeleted(id) else { return }
             await loadMessages()
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  id == selectedSessionID,
+                  !isDeleted(id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
@@ -1226,13 +1610,18 @@ final class SessionStore: ObservableObject {
     /// Replies to a question request; one array of selected labels per question.
     func answer(_ request: UserQuestionRequest, answers: [[String]]) async {
         guard let api else { return }
+        let generation = connectionGeneration
+        let draft = questionDrafts[request.id]
         removePendingQuestion(request.id)
         do {
             let body = ["answers": answers]
             try await api.postNoContent("question/\(request.id)/reply", body: body.jsonData())
         } catch {
+            guard generation == connectionGeneration, api === self.api else { return }
+            guard !isDeleted(request.sessionID) else { return }
             if !pendingQuestions.contains(where: { $0.id == request.id }) {
-                restorePendingQuestion(request)
+                restorePendingQuestion(request, force: true)
+                if let draft { questionDrafts[request.id] = draft }
             }
             errorMessage = UserFacingError.message(error)
         }
@@ -1241,12 +1630,17 @@ final class SessionStore: ObservableObject {
     /// Skips a question request; the agent decides how to proceed.
     func rejectQuestion(_ request: UserQuestionRequest) async {
         guard let api else { return }
+        let generation = connectionGeneration
+        let draft = questionDrafts[request.id]
         removePendingQuestion(request.id)
         do {
             try await api.postNoContent("question/\(request.id)/reject")
         } catch {
+            guard generation == connectionGeneration, api === self.api else { return }
+            guard !isDeleted(request.sessionID) else { return }
             if !pendingQuestions.contains(where: { $0.id == request.id }) {
-                restorePendingQuestion(request)
+                restorePendingQuestion(request, force: true)
+                if let draft { questionDrafts[request.id] = draft }
             }
             errorMessage = UserFacingError.message(error)
         }
@@ -1257,6 +1651,15 @@ final class SessionStore: ObservableObject {
     /// only the request the user actually answered stays dismissed.
     private func removePendingQuestion(_ id: String) {
         guard pendingQuestions.contains(where: { $0.id == id }) else { return }
+        rememberDismissedQuestion(id)
+        pendingQuestions.removeAll { $0.id == id }
+        questionDrafts.removeValue(forKey: id)
+    }
+
+    /// A `question.replied` event from another client is authoritative even
+    /// when the card is already gone locally. Remember it so a late
+    /// `question.asked` replay or a reconnect snapshot cannot resurrect it.
+    private func rememberDismissedQuestion(_ id: String) {
         dismissedQuestionIDs[id] = Date()
         let cutoff = Date().addingTimeInterval(-Self.questionTombstoneTTL)
         dismissedQuestionIDs = dismissedQuestionIDs.filter { $0.value > cutoff }
@@ -1264,22 +1667,36 @@ final class SessionStore: ObservableObject {
            let oldest = dismissedQuestionIDs.min(by: { $0.value < $1.value })?.key {
             dismissedQuestionIDs.removeValue(forKey: oldest)
         }
-        pendingQuestions.removeAll { $0.id == id }
-        questionDrafts.removeValue(forKey: id)
     }
 
-    private func restorePendingQuestion(_ request: UserQuestionRequest) {
+    private func restorePendingQuestion(_ request: UserQuestionRequest, force: Bool = false) {
+        if force { dismissedQuestionIDs.removeValue(forKey: request.id) }
         if let dismissedAt = dismissedQuestionIDs[request.id],
            Date().timeIntervalSince(dismissedAt) < Self.questionTombstoneTTL { return }
         pendingQuestions.append(request)
+    }
+
+    /// A refresh can be in flight while the user answers a permission card.
+    /// Remember the reply briefly so the server's older snapshot cannot put
+    /// the answered request back on screen.
+    private func rememberDismissedPermission(_ id: String) {
+        dismissedPermissionIDs[id] = Date()
+        let cutoff = Date().addingTimeInterval(-Self.permissionTombstoneTTL)
+        dismissedPermissionIDs = dismissedPermissionIDs.filter { $0.value > cutoff }
+        if dismissedPermissionIDs.count > Self.maxPermissionTombstones,
+           let oldest = dismissedPermissionIDs.min(by: { $0.value < $1.value })?.key {
+            dismissedPermissionIDs.removeValue(forKey: oldest)
+        }
     }
 
     // MARK: Project-level info
 
     func loadBranch() async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
             let info: VcsInfo = try await api.get("vcs")
+            guard generation == connectionGeneration, api === self.api else { return }
             vcsBranch = info.branch
         } catch {
             // Non-git projects are fine; leave the branch hidden.
@@ -1288,8 +1705,11 @@ final class SessionStore: ObservableObject {
 
     func loadUsage() async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
-            usage = try await api.get("stats/usage")
+            let fetched: UsageSummary = try await api.get("stats/usage")
+            guard generation == connectionGeneration, api === self.api else { return }
+            usage = fetched
         } catch {
             // Usage is optional decoration; ignore fetch failures quietly.
         }
@@ -1297,8 +1717,10 @@ final class SessionStore: ObservableObject {
 
     func loadCommands() async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
             let fetched: [DevCommand] = try await api.get("command")
+            guard generation == connectionGeneration, api === self.api else { return }
             commands = fetched.sorted { $0.name < $1.name }
         } catch {
             // Commands are optional decoration; ignore fetch failures quietly.
@@ -1307,8 +1729,10 @@ final class SessionStore: ObservableObject {
 
     func loadAgreement() async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
             let agreement: ProductAgreement = try await api.get("global/product-agreement")
+            guard generation == connectionGeneration, api === self.api else { return }
             productAgreement = agreement
             needsConsent = agreement.accepted == false
         } catch {
@@ -1341,6 +1765,11 @@ final class SessionStore: ObservableObject {
             if sessionID == nil { isLoadingMessages = false }
             return
         }
+        let generation = connectionGeneration
+        guard !isDeleted(id) else {
+            if sessionID == nil { isLoadingMessages = false }
+            return
+        }
         // Coalesce concurrent refreshes for the same session. They would all
         // write the same snapshot and repeatedly clear buffered deltas.
         if let existing = messageLoadTasks[id], !existing.isCancelled {
@@ -1349,50 +1778,39 @@ final class SessionStore: ObservableObject {
         }
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.loadMessagesUncoalesced(sessionID: id, isExplicit: sessionID == nil)
+            await self.loadMessagesUncoalesced(sessionID: id)
         }
         messageLoadTasks[id] = task
         await task.value
-        if messageLoadTasks[id] == task { messageLoadTasks.removeValue(forKey: id) }
+        if messageLoadTasks[id] == task,
+           generation == connectionGeneration {
+            messageLoadTasks.removeValue(forKey: id)
+        }
     }
 
-    private func loadMessagesUncoalesced(sessionID id: String, isExplicit: Bool) async {
+    private func loadMessagesUncoalesced(sessionID id: String) async {
         guard let api else { return }
-        let isVisible = id == selectedSessionID
-        if isVisible { isLoadingMessages = true }
+        let generation = connectionGeneration
+        if id == selectedSessionID { isLoadingMessages = true }
+        // Visibility is re-evaluated when the response lands, not here: a
+        // background snapshot started before the user selected this session
+        // would otherwise only warm the cache, leaving the visible transcript
+        // empty and the loading spinner on forever.
         defer {
-            if isVisible && id == selectedSessionID { isLoadingMessages = false }
+            if id == selectedSessionID { isLoadingMessages = false }
         }
         do {
             let fetched: [MessageRecord] = try await api.get("session/\(id)/message")
-            if !isVisible {
-                // 后台快照：只缓存，绝不触碰当前 UI 状态。
-                cacheMessages(fetched, for: id)
-                return
-            }
-            // Another select may have happened while the request was in flight.
-            guard id == selectedSessionID else {
-                cacheMessages(fetched, for: id)
-                return
-            }
-            messages = fetched
-            cacheMessages(fetched, for: id)
-            clearInlineErrorIfTranscriptMovedPast(fetched, sessionID: id)
-            // The snapshot supersedes every buffered delta: the server writes
-            // state before emitting events, so anything still buffered is
-            // already included in `fetched`. Keeping it would append the same
-            // text twice (the fallback poll runs every 2s mid-stream).
-            // Keep only deltas for parts that are not in the snapshot yet:
-            // SSE can deliver a delta between the server's snapshot read and
-            // this assignment, and dropping it loses streamed text.
-            let snapshotPartIDs = Set(fetched.flatMap(\.parts).map(\.id))
-            for partID in pendingDeltas.keys where snapshotPartIDs.contains(partID) {
-                pendingDeltas.removeValue(forKey: partID)
-                pendingDeltaAttempts.removeValue(forKey: partID)
-            }
-            autoTitleFromFirstMessageIfNeeded()
+            guard generation == connectionGeneration, api === self.api else { return }
+            // The delete can land while the snapshot is in flight; a late
+            // response must not re-cache a transcript for a removed session.
+            guard !isDeleted(id) else { return }
+            applyMessageSnapshot(fetched, sessionID: id)
         } catch {
-            guard isExplicit else { return }
+            guard generation == connectionGeneration, api === self.api else { return }
+            guard !isDeleted(id) else { return }
+            // A background snapshot that failed is not worth surfacing, but a
+            // failure for the conversation the user is now looking at is.
             guard id == selectedSessionID else { return }
             if case .status(404, _) = error as? APIError {
                 // The selected session vanished on the server (deleted in
@@ -1405,8 +1823,60 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// Paints a fetched transcript, or caches it when its session is not the
+    /// visible one. Called after the network await so a session that became
+    /// selected mid-request still gets its snapshot.
+    private func applyMessageSnapshot(_ fetched: [MessageRecord], sessionID id: String) {
+        guard !isDeleted(id) else { return }
+        guard id == selectedSessionID else {
+            // 后台快照：只缓存，绝不触碰当前 UI 状态。
+            cacheMessages(fetched, for: id)
+            return
+        }
+        messages = fetched
+        cacheMessages(fetched, for: id)
+        clearInlineErrorIfTranscriptMovedPast(fetched, sessionID: id)
+        // The snapshot supersedes every buffered delta: the server writes
+        // state before emitting events, so anything still buffered is
+        // already included in `fetched`. Keeping it would append the same
+        // text twice (the fallback poll runs every 2s mid-stream).
+        // Keep only deltas for parts that are not in the snapshot yet:
+        // SSE can deliver a delta between the server's snapshot read and
+        // this assignment, and dropping it loses streamed text.
+        let snapshotPartIDs = Set(fetched.flatMap(\.parts).map(\.id))
+        for partID in pendingDeltas.keys where snapshotPartIDs.contains(partID) {
+            pendingDeltas.removeValue(forKey: partID)
+            pendingDeltaAttempts.removeValue(forKey: partID)
+        }
+        autoTitleFromFirstMessageIfNeeded()
+    }
+
+    /// Test seam: exercises the cache-vs-paint decision without a live server.
+    func applyMessageSnapshotForTesting(_ fetched: [MessageRecord], sessionID: String) {
+        applyMessageSnapshot(fetched, sessionID: sessionID)
+    }
+
     func send() {
-        guard api != nil, let sessionID = selectedSessionID else { return }
+        guard let sessionID = selectedSessionID else { return }
+        guard api != nil else {
+            // Selecting a retained row while the server is down used to leave
+            // the send button enabled and drop the prompt silently.
+            errorMessage = NSLocalizedString(
+                "Not connected yet — wait for the server to start.",
+                comment: ""
+            )
+            return
+        }
+        guard vanishedSelectedSessionID != sessionID else {
+            // The row is a placeholder: the server no longer lists this
+            // session. Keep the draft instead of clearing it for a POST that
+            // can only fail.
+            errorMessage = NSLocalizedString(
+                "This conversation is no longer available on the server. Your draft was kept — start a new session to send it.",
+                comment: "send blocked because the selected session vanished from the server"
+            )
+            return
+        }
         var state = composerState(for: sessionID)
         guard let submission = state.submit(
             model: selectedModel,
@@ -1457,6 +1927,9 @@ final class SessionStore: ObservableObject {
         state.removeQueued(id: prompt.id)
         setQueue(state.queue, for: id)
         await performAbort(sessionID: id, clearQueue: false, flushAfter: false)
+        // The delete may have landed while the abort was in flight. There is
+        // no session left to send to, and re-queuing would recreate state.
+        guard !isDeleted(id) else { return }
         // Do not require the session to still be selected: the user may switch
         // away during the awaited abort, and returning here would silently drop
         // the prompt we already removed from the queue. Only skip when the
@@ -1582,7 +2055,11 @@ final class SessionStore: ObservableObject {
         _ prompt: PromptSnapshot
     ) -> [[String: Any]] {
         var parts = fileParts(prompt.attachments)
-        parts.append(["type": "text", "text": prompt.text])
+        // Attachment-only prompts have no text part. The server accepts an
+        // empty one, but it renders as a blank bubble line above the chip.
+        if !prompt.text.isEmpty {
+            parts.append(["type": "text", "text": prompt.text])
+        }
         return parts
     }
 
@@ -1596,6 +2073,7 @@ final class SessionStore: ObservableObject {
         isAutoRetry: Bool = false
     ) -> Bool {
         guard let api,
+              !isDeleted(id),
               !activeSessionIDs.contains(id),
               !abortingSessionIDs.contains(id) else {
             return false
@@ -1619,6 +2097,9 @@ final class SessionStore: ObservableObject {
             AppSettings.sessionModels = modelsBySession
         }
         activeSessionIDs.insert(id)
+        // A new run starts a fresh stall window; the previous turn's activity
+        // may be minutes old and would otherwise show "stalled" immediately.
+        noteStreamActivity(for: id)
         inlineErrorsBySession.removeValue(forKey: id)
         lastSentPromptBySession[id] = prompt
         // A user-initiated send earns a fresh automatic retry; the retry
@@ -1627,7 +2108,11 @@ final class SessionStore: ObservableObject {
         if !isAutoRetry {
             autoRetryCountBySession[id] = 0
         }
-        autoTitleIfNeeded(sessionID: id, prompt: prompt.text)
+        autoTitleIfNeeded(
+            sessionID: id,
+            prompt: prompt.text,
+            attachmentName: prompt.attachments.first?.filename
+        )
         // draft is a plain @Published value: bump once for every code-driven
         // replacement so the NSTextView can clear exactly once per send.
         draftToken = UUID()
@@ -1645,10 +2130,12 @@ final class SessionStore: ObservableObject {
                         attachments: prompt.attachments
                     )
                     let _: EmptyResponse = try await api.post("session/\(id)/command", body: data)
+                    guard !isDeleted(id) else { return }
                     await refreshMessagesIfSelected(id)
                     startFallbackPolling(for: id)
                 } catch {
                     let kind = failureKind(for: error)
+                    guard !isDeleted(id) else { return }
                     if kind != .aborted {
                         recordSessionFailure(id, message: UserFacingError.message(error), kind: kind)
                     }
@@ -1664,11 +2151,15 @@ final class SessionStore: ObservableObject {
         Task {
             do {
                 let _: EmptyResponse = try await api.post("session/\(id)/prompt_async", body: data)
+                guard !isDeleted(id) else { return }
                 await refreshMessagesIfSelected(id)
                 startFallbackPolling(for: id)
                 // The session stays active until the server reports idle.
             } catch {
                 let kind = failureKind(for: error)
+                // A delete while the request was in flight is the expected
+                // outcome, not a failure to surface or retry.
+                guard !isDeleted(id) else { return }
                 if kind != .aborted {
                     recordSessionFailure(id, message: UserFacingError.message(error), kind: kind)
                 }
@@ -1695,6 +2186,7 @@ final class SessionStore: ObservableObject {
     }
 
     private func enqueue(_ prompt: QueuedPrompt, for sessionID: String, atFront: Bool = false) {
+        guard !isDeleted(sessionID) else { return }
         var queue = queue(for: sessionID)
         if atFront {
             queue.insert(prompt, at: 0)
@@ -1705,7 +2197,8 @@ final class SessionStore: ObservableObject {
     }
 
     private func flushQueue(for sessionID: String) {
-        guard !activeSessionIDs.contains(sessionID),
+        guard !isDeleted(sessionID),
+              !activeSessionIDs.contains(sessionID),
               !abortingSessionIDs.contains(sessionID) else { return }
         var queue = queue(for: sessionID)
         guard !queue.isEmpty else { return }
@@ -1721,6 +2214,9 @@ final class SessionStore: ObservableObject {
     /// Remembers recently sent prompts for Option+↑/↓ recall.
     private func recordHistory(_ text: String) {
         guard AppSettings.savePromptHistory else { return }
+        // Attachment-only sends have no text; an empty history entry would
+        // make Option+↑ clear the composer instead of recalling a prompt.
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         var history = AppSettings.promptHistory
         history.removeAll { $0 == text }
         history.append(text)
@@ -1728,9 +2224,17 @@ final class SessionStore: ObservableObject {
     }
 
     /// Give brand-new sessions a recognizable title from the first prompt.
-    private func autoTitleIfNeeded(sessionID: String, prompt: String) {
+    private func autoTitleIfNeeded(
+        sessionID: String,
+        prompt: String,
+        attachmentName: String? = nil
+    ) {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
-        guard isPlaceholderTitle(session.title), let title = titleSeed(from: prompt) else { return }
+        guard isPlaceholderTitle(session.title) else { return }
+        // With no text, fall back to the attached filename. Otherwise the
+        // server's injected "Called the Read tool…" text becomes the title.
+        guard let title = titleSeed(from: prompt)
+                ?? attachmentName.flatMap({ titleSeed(from: $0) }) else { return }
         applyAutoTitle(title, to: session)
     }
 
@@ -1744,7 +2248,7 @@ final class SessionStore: ObservableObject {
         let firstPrompt = messages
             .first(where: { $0.info.role == "user" })?
             .parts
-            .filter { $0.type == "text" }
+            .filter { $0.type == "text" && !$0.isInjected }
             .compactMap(\.text)
             .joined(separator: "\n") ?? ""
         guard let title = titleSeed(from: firstPrompt) else { return }
@@ -1837,13 +2341,27 @@ final class SessionStore: ObservableObject {
     /// prefills the input with its text for re-sending.
     func editMessage(_ message: MessageRecord) async {
         guard let api, let id = selectedSessionID, message.info.role == "user" else { return }
+        let generation = connectionGeneration
         let text = message.parts
-            .filter { $0.type == "text" }
+            .filter { $0.type == "text" && !$0.isInjected }
             .compactMap { $0.text }
             .joined(separator: "\n")
+        // The prompt may have been attachment-only; re-attach its files so
+        // "Edit & resend" does not silently drop the image or document.
+        let restored = message.parts.compactMap { part -> PendingAttachment? in
+            guard part.type == "file", let url = part.url else { return nil }
+            return PendingAttachment(
+                mime: part.mime ?? "application/octet-stream",
+                filename: part.filename,
+                url: url,
+                thumbnail: nil
+            )
+        }
         do {
             let body = ["messageID": message.info.id]
             let updated: Session = try await api.post("session/\(id)/revert", body: try body.jsonData())
+            guard generation == connectionGeneration, api === self.api else { return }
+            guard !isDeleted(id) else { return }
             upsert(updated)
             // The user may have switched conversations while the revert was
             // in flight; only prefill the composer if that session is still
@@ -1851,12 +2369,28 @@ final class SessionStore: ObservableObject {
             // an unrelated session's draft.
             guard id == selectedSessionID else { return }
             await loadMessages()
+            // The user may have switched or deleted the session while the
+            // refresh was in flight; the old message text must not land in
+            // another conversation's composer.
+            guard !isDeleted(id), id == selectedSessionID else { return }
             Task { await loadDiff() }
             Task { await loadTodos() }
             let oldDraft = draft
             draft = text
+            if !restored.isEmpty {
+                // Keep anything the user already attached to the composer;
+                // only add the files this message carried.
+                let existingURLs = Set(attachments.map(\.url))
+                let added = restored.filter { !existingURLs.contains($0.url) }
+                if !added.isEmpty {
+                    attachments.append(contentsOf: added)
+                    attachmentsBySession[id] = attachments
+                }
+            }
             if draft != oldDraft { draftToken = UUID() }
         } catch {
+            guard generation == connectionGeneration, api === self.api else { return }
+            guard !isDeleted(id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
@@ -1877,11 +2411,22 @@ final class SessionStore: ObservableObject {
     /// Duplicates a session server-side (POST /session/{id}/fork) and selects it.
     func fork(_ session: Session) async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
             let newSession: Session = try await api.post("session/\(session.id)/fork", body: nil)
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  !isDeleted(session.id),
+                  !isDeleted(newSession.id) else { return }
+            // Same as createSession: a refresh that started before the fork
+            // does not know about the new conversation.
+            refreshGeneration &+= 1
             upsert(newSession)
             select(newSession.id)
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  !isDeleted(session.id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
@@ -1892,6 +2437,7 @@ final class SessionStore: ObservableObject {
 
     private func rename(_ session: Session, to title: String, isAutomatic: Bool) async {
         guard let api else { return }
+        let generation = connectionGeneration
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != session.title else { return }
         if !isAutomatic {
@@ -1903,6 +2449,10 @@ final class SessionStore: ObservableObject {
         do {
             let body = ["title": trimmed]
             let updated: Session = try await api.patch("session/\(session.id)", body: try body.jsonData())
+            // An automatic title PATCH can outlive a delete; a 404 or a late
+            // response must not recreate or re-error a removed session.
+            guard generation == connectionGeneration, api === self.api else { return }
+            guard !isDeleted(session.id) else { return }
             if autoTitleInFlight.contains(session.id),
                let local = sessions.first(where: { $0.id == session.id }),
                local.title == trimmed {
@@ -1912,28 +2462,45 @@ final class SessionStore: ObservableObject {
             }
             reconcileClientTitles()
         } catch {
+            guard generation == connectionGeneration, api === self.api else { return }
+            guard !isDeleted(session.id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
 
     func setArchived(_ session: Session, _ archived: Bool) async {
         guard let api else { return }
+        let generation = connectionGeneration
         let stamp: Double = archived ? Date().timeIntervalSince1970 * 1000 : 0
         do {
             let body = ["time": ["archived": stamp]]
             let updated: Session = try await api.patch("session/\(session.id)", body: try body.jsonData())
+            guard generation == connectionGeneration, api === self.api else { return }
             upsert(updated)
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  !isDeleted(session.id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
 
     func deleteSession(_ session: Session) async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
             try await api.delete("session/\(session.id)")
+            guard generation == connectionGeneration, api === self.api else { return }
             applyDeletion(of: session.id)
         } catch {
+            guard generation == connectionGeneration, api === self.api else { return }
+            if case .status(404, _) = error as? APIError {
+                // Already gone on the server (deleted elsewhere). The local
+                // state must still go away; surfacing "Session not found"
+                // leaves a dead row the user can never remove.
+                applyDeletion(of: session.id)
+                return
+            }
             errorMessage = UserFacingError.message(error)
         }
     }
@@ -1948,6 +2515,7 @@ final class SessionStore: ObservableObject {
     /// so re-sending the set flips the mode in either direction.
     func setAccessMode(_ mode: SessionAccessMode) async {
         guard let api, let id = selectedSessionID else { return }
+        let generation = connectionGeneration
         guard mode != accessMode else { return }
         struct Body: Encodable { let permission: [PermissionRule] }
         do {
@@ -1955,8 +2523,16 @@ final class SessionStore: ObservableObject {
                 "session/\(id)",
                 body: try Body(permission: mode.rules).jsonData()
             )
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  id == selectedSessionID,
+                  !isDeleted(id) else { return }
             upsert(updated)
         } catch {
+            guard generation == connectionGeneration,
+                  api === self.api,
+                  id == selectedSessionID,
+                  !isDeleted(id) else { return }
             errorMessage = UserFacingError.message(error)
         }
     }
@@ -2001,10 +2577,54 @@ final class SessionStore: ObservableObject {
         return true
     }
 
+    /// Drops run state for a session the server no longer lists. Unlike
+    /// `applyDeletion` this is not a user delete, so drafts and cached
+    /// transcripts are left alone (the row may come back after a restore);
+    /// only timers, badges and error cards are cleaned up.
+    private func forgetVanishedSession(_ id: String) {
+        stopPolling(for: id)
+        messageLoadTasks.removeValue(forKey: id)?.cancel()
+        autoRetryTasksBySession.removeValue(forKey: id)?.cancel()
+        activeSessionIDs.remove(id)
+        abortingSessionIDs.remove(id)
+        retryInfoBySession.removeValue(forKey: id)
+        unreadSessionIDs.remove(id)
+        inlineErrorsBySession.removeValue(forKey: id)
+        sessionStatuses.removeValue(forKey: id)
+        lastStreamActivityBySession.removeValue(forKey: id)
+        // The transcript belongs to a row that is gone from the server, so it
+        // must not stay painted on the right. The selection and the draft are
+        // kept on purpose: a refresh can be temporarily short (server restart,
+        // slow pagination) and a user who was typing must not lose their text
+        // or be bounced to a different conversation.
+        if selectedSessionID == id {
+            vanishedSelectedSessionID = id
+            messages = []
+            isLoadingMessages = false
+            todos = []
+            diffs = []
+            childSessions = []
+            isLoadingDiff = false
+            pendingDeltas.removeAll()
+            pendingDeltaAttempts.removeAll()
+            inlineErrorsBySession.removeValue(forKey: id)
+        }
+    }
+
     private func applyDeletion(of id: String) {
+        // Record the tombstone before touching anything else: a queued
+        // `performSend`/retry continuation may run as soon as this method
+        // yields, and it must see the session as gone.
+        deletedSessionIDs.insert(id)
+        if vanishedSelectedSessionID == id { vanishedSelectedSessionID = nil }
         sessions.removeAll { $0.id == id }
         workPanelOpenBySession.removeValue(forKey: id)
         workPanelTabBySession.removeValue(forKey: id)
+        if selectedSessionID == id { workPanelTab = .review }
+        for request in pendingPermissions where request.sessionID == id {
+            notifiedPermissionIDs.remove(request.id)
+            rememberDismissedPermission(request.id)
+        }
         pendingPermissions.removeAll { $0.sessionID == id }
         for request in pendingQuestions where request.sessionID == id {
             questionDrafts.removeValue(forKey: request.id)
@@ -2016,7 +2636,14 @@ final class SessionStore: ObservableObject {
         attachmentsBySession.removeValue(forKey: id)
         messageCacheCharacters -= cachedMessageCharacters(for: id)
         messagesCacheBySession.removeValue(forKey: id)
+        if selectedSessionID == id {
+            // Buffered deltas belong to the deleted transcript; leaving them
+            // would let a later flush append into the next session.
+            pendingDeltas.removeAll()
+            pendingDeltaAttempts.removeAll()
+        }
         lastSentPromptBySession.removeValue(forKey: id)
+        lastStreamActivityBySession.removeValue(forKey: id)
         sessionStatuses.removeValue(forKey: id)
         activeSessionIDs.remove(id)
         abortingSessionIDs.remove(id)
@@ -2024,6 +2651,7 @@ final class SessionStore: ObservableObject {
         inlineErrorsBySession.removeValue(forKey: id)
         unreadSessionIDs.remove(id)
         stopPolling(for: id)
+        messageLoadTasks.removeValue(forKey: id)?.cancel()
         autoRetryCountBySession.removeValue(forKey: id)
         autoRetryTasksBySession.removeValue(forKey: id)?.cancel()
         clientAutoTitlesBySession.removeValue(forKey: id)
@@ -2043,9 +2671,18 @@ final class SessionStore: ObservableObject {
             isLoadingMessages = false
             todos = []
             diffs = []
+            childSessions = []
+            isLoadingDiff = false
+            draft = ""
+            attachments = []
+            queuedPrompts = []
+            draftToken = UUID()
             inlineErrorsBySession.removeValue(forKey: id)
             autoSelectRecentSession()
         }
+        // Persist after the selection has been cleared or moved; writing
+        // earlier would cache the deleted id as the launch selection.
+        persistCache()
     }
 
     /// Aborts the current generation and cancels queued prompts — "stop"
@@ -2058,6 +2695,7 @@ final class SessionStore: ObservableObject {
     /// Abort sequence the caller can wait for, so a follow-up prompt_async
     /// (e.g. "send queued prompt now") is not racing the server-side abort.
     private func performAbort(sessionID id: String, clearQueue: Bool, flushAfter: Bool = true) async {
+        guard !isDeleted(id) else { return }
         // Cancel the pending auto-retry before inserting the abort flag: the
         // timer wakes on a 2s delay, and finishRun clears the flag below, so
         // without this the retry would resend the prompt after Stop.
@@ -2073,6 +2711,7 @@ final class SessionStore: ObservableObject {
         pendingQuestions.removeAll { $0.sessionID == id }
         for request in pendingPermissions where request.sessionID == id {
             notifiedPermissionIDs.remove(request.id)
+            rememberDismissedPermission(request.id)
         }
         pendingPermissions.removeAll { $0.sessionID == id }
         if clearQueue {
@@ -2086,37 +2725,49 @@ final class SessionStore: ObservableObject {
             let _: EmptyResponse = try await api.post("session/\(id)/abort", body: nil)
         } catch {
             let kind = failureKind(for: error)
-            if kind != .aborted {
+            if kind != .aborted, !isDeleted(id) {
                 recordSessionFailure(id, message: UserFacingError.message(error), kind: kind)
             }
         }
         finishRun(id)
         // The abort response means the server is idle again (or stopped on
         // its own); anything queued during the window can go out now.
-        if flushAfter {
+        if flushAfter, !isDeleted(id) {
             flushQueue(for: id)
         }
     }
 
     func reply(to request: PermissionRequest, reply: String) {
+        let generation = connectionGeneration
         pendingPermissions.removeAll { $0.id == request.id }
+        rememberDismissedPermission(request.id)
         questionDrafts.removeValue(forKey: request.id)
         notifiedPermissionIDs.remove(request.id)
         guard let api else {
+            // Nothing reached the server. Do not leave a tombstone behind:
+            // the reconnect's pending-request refresh must be able to show
+            // this card again.
+            dismissedPermissionIDs.removeValue(forKey: request.id)
             errorMessage = NSLocalizedString("Not connected yet — wait for the server to start.", comment: "")
             return
         }
         let body = ["response": reply]
-        if reply == "always" {
-            savePermissionRule(from: request)
-        }
         Task {
             do {
                 let _: EmptyResponse = try await api.post(
                     "session/\(request.sessionID)/permissions/\(request.id)",
                     body: try body.jsonData()
                 )
+                guard generation == connectionGeneration, api === self.api else { return }
+                // Persist "always" only after the server accepted the reply;
+                // a failed POST must not auto-approve future requests.
+                if reply == "always" {
+                    savePermissionRule(from: request)
+                }
             } catch {
+                guard generation == connectionGeneration, api === self.api else { return }
+                guard !isDeleted(request.sessionID) else { return }
+                dismissedPermissionIDs.removeValue(forKey: request.id)
                 if !pendingPermissions.contains(where: { $0.id == request.id }) {
                     pendingPermissions.append(request)
                 }
@@ -2174,7 +2825,8 @@ final class SessionStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: reconnecting ? 2_000_000_000 : 6_000_000_000)
                 guard let self, !Task.isCancelled else { return }
                 guard self.activeSessionIDs.contains(sessionID) else { return }
-                let stalled = Date().timeIntervalSince(self.lastStreamActivity) > 45
+                let stalled = Date().timeIntervalSince(self.lastStreamActivity)
+                    > Self.streamStallThreshold
                 if (reconnecting || stalled), sessionID == self.selectedSessionID {
                     await self.loadMessages()
                     self.reconcileCompletedRunIfNeeded(sessionID)
@@ -2230,10 +2882,13 @@ final class SessionStore: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             await self.loadMessages()
-            guard let last = self.messages.last, last.info.role == "assistant",
+            guard !self.isDeleted(sessionID),
+                  let last = self.messages.last, last.info.role == "assistant",
                   last.info.tokens == nil || last.info.time?.completed == nil else { return }
             try? await Task.sleep(nanoseconds: 800_000_000)
-            guard sessionID == self.selectedSessionID, !self.isSending else { return }
+            guard sessionID == self.selectedSessionID,
+                  !self.isDeleted(sessionID),
+                  !self.isSending else { return }
             await self.loadMessages()
         }
     }
@@ -2246,6 +2901,7 @@ final class SessionStore: ObservableObject {
     }
 
     private func recordSessionFailure(_ sessionID: String, message: String, kind: FailureKind? = nil) {
+        guard !isDeleted(sessionID) else { return }
         var error = InlineError(
             sessionID: sessionID,
             message: message,
@@ -2262,6 +2918,7 @@ final class SessionStore: ObservableObject {
     /// the ActivityBar shows progress via retryInfo. Anything else, a second
     /// failure, or a missing snapshot surfaces the inline error as before.
     private func maybeAutoRetry(_ sessionID: String, kind: FailureKind, message: String) {
+        guard !isDeleted(sessionID) else { return }
         guard kind != .aborted else { return }
         guard kind == .network,
               (autoRetryCountBySession[sessionID] ?? 0) < 1 else {
@@ -2281,10 +2938,12 @@ final class SessionStore: ObservableObject {
             self.retryInfoBySession.removeValue(forKey: sessionID)
             // Stop may have landed while the timer was waking up.
             guard !self.abortingSessionIDs.contains(sessionID),
+                  !self.isDeleted(sessionID),
                   self.abortGenerationBySession[sessionID] == abortGeneration else { return }
             guard let prompt = self.lastSentPromptBySession[sessionID],
                   self.performSend(prompt, sessionID: sessionID, isAutoRetry: true) else {
                 if !self.abortingSessionIDs.contains(sessionID),
+                   !self.isDeleted(sessionID),
                    self.abortGenerationBySession[sessionID] == abortGeneration {
                     self.recordSessionFailure(sessionID, message: message, kind: kind)
                 }
@@ -2344,6 +3003,15 @@ final class SessionStore: ObservableObject {
 
     /// Routes one server event. Internal so tests can drive the pipeline.
     func handle(_ event: DevEvent) {
+        // A session deleted locally may still have events in flight (its run
+        // was active, or another client deleted it). Replaying them would
+        // recreate per-session state — unread badges, completion
+        // notifications, permission cards — for a conversation the user
+        // already removed. Tombstones are cleared on disconnect, so a
+        // restored data directory can reuse an id.
+        if let eventSessionID = event.property("sessionID"), isDeleted(eventSessionID) {
+            return
+        }
         switch event.type {
         case "server.connected":
             // A scheduled reconnect must not fire after the stream is healthy
@@ -2361,6 +3029,9 @@ final class SessionStore: ObservableObject {
             Task { await loadUsage() }
             Task { await loadCommands() }
             Task { await loadAgreement() }
+            // A reconnect can miss the original ask while the socket was
+            // down; re-sync pending cards so the agent is not left blocked.
+            Task { await refreshPendingRequests() }
         case "session.created", "session.updated":
             guard let info = event.object("info"), let session: Session = decode(.object(info)) else { return }
             var incoming = session
@@ -2392,6 +3063,9 @@ final class SessionStore: ObservableObject {
             }
             let wasGenerating = activeSessionIDs.contains(sessionID)
                 || (sessionStatuses[sessionID].map { $0 != "idle" } ?? false)
+            // The run may have been deleted locally while this idle event was
+            // in flight; do not re-create status, unread, or notifications.
+            guard !isDeleted(sessionID) else { return }
             sessionStatuses[sessionID] = "idle"
             activeSessionIDs.remove(sessionID)
             retryInfoBySession.removeValue(forKey: sessionID)
@@ -2419,6 +3093,10 @@ final class SessionStore: ObservableObject {
             Task { await loadUsage() }
         case "session.status":
             guard let sessionID = event.property("sessionID") else { return }
+            guard !isDeleted(sessionID) else { return }
+            // Status/heartbeat traffic is proof the run is alive even while a
+            // long tool call emits no text, so it also resets the stall hint.
+            noteStreamActivity(for: sessionID)
             let status = event.object("status")
             let statusType = status?["type"]?.stringValue ?? event.property("status")
             let wasGenerating = activeSessionIDs.contains(sessionID)
@@ -2478,7 +3156,7 @@ final class SessionStore: ObservableObject {
             // The server's part supersedes any buffered deltas for it.
             pendingDeltas.removeValue(forKey: part.id)
             pendingDeltaAttempts.removeValue(forKey: part.id)
-            lastStreamActivity = Date()
+            noteStreamActivity(for: sessionID)
             upsert(part, messageID: messageID, in: sessionID)
         case "message.part.delta":
             guard let sessionID = event.property("sessionID"),
@@ -2493,6 +3171,7 @@ final class SessionStore: ObservableObject {
         case "permission.asked", "permission.v2.asked":
             guard let properties = event.properties,
                   let request: PermissionRequest = decode(properties) else { return }
+            guard !isDeleted(request.sessionID) else { return }
             // A saved rule ("permission|pattern") approves the request without
             // surfacing the banner; otherwise the user decides.
             if matchesSavedPermission(request) {
@@ -2510,10 +3189,12 @@ final class SessionStore: ObservableObject {
             if let replyID {
                 pendingPermissions.removeAll { $0.id == replyID }
                 notifiedPermissionIDs.remove(replyID)
+                rememberDismissedPermission(replyID)
             }
         case "question.asked", "question.v2.asked":
             guard let properties = event.properties,
                   let request: UserQuestionRequest = decode(properties) else { return }
+            guard !isDeleted(request.sessionID) else { return }
             if let dismissedAt = dismissedQuestionIDs[request.id],
                Date().timeIntervalSince(dismissedAt) < Self.questionTombstoneTTL { return }
             dismissedQuestionIDs.removeValue(forKey: request.id)
@@ -2522,8 +3203,12 @@ final class SessionStore: ObservableObject {
             }
         case "question.replied", "question.v2.replied",
              "question.rejected", "question.v2.rejected":
-            if let id = event.property("requestID") {
+            if let id = event.property("requestID") ?? event.property("id") {
+                // The card may still be on screen (answered in another
+                // client), and an in-flight refresh may still return it.
+                rememberDismissedQuestion(id)
                 pendingQuestions.removeAll { $0.id == id }
+                questionDrafts.removeValue(forKey: id)
             }
         case "vcs.branch.updated":
             vcsBranch = event.property("branch")
@@ -2556,6 +3241,7 @@ final class SessionStore: ObservableObject {
                 // category so the UI can suggest the next step.
                 let kind = FailureKind.classify(errorText)
                 if let sessionID = event.property("sessionID") {
+                    guard !isDeleted(sessionID) else { return }
                     finishRun(sessionID)
                     if kind == .aborted {
                         inlineErrorsBySession.removeValue(forKey: sessionID)
@@ -2569,9 +3255,11 @@ final class SessionStore: ObservableObject {
                 }
             }
         case "todo.updated":
-            guard event.property("sessionID") == selectedSessionID,
+            guard let sessionID = event.property("sessionID"),
+                  sessionID == selectedSessionID,
                   let properties = event.properties,
                   let todosValue = properties.objectValue?["todos"] else { return }
+            noteStreamActivity(for: sessionID)
             todos = decode(.array(todosValue.arrayValue ?? [])) ?? todos
         case "session.diff":
             guard event.property("sessionID") == selectedSessionID,
@@ -2638,9 +3326,9 @@ final class SessionStore: ObservableObject {
     private var notifiedPermissionIDs: Set<String> = []
     private static let maxNotifiedPermissionIDs = 128
 
-    private func schedulePermissionNotification() {
+    private func schedulePermissionNotification(for request: PermissionRequest? = nil) {
         guard AppSettings.notifyOnComplete else { return }
-        guard let request = pendingPermissions.last,
+        guard let request = request ?? pendingPermissions.last,
               !notifiedPermissionIDs.contains(request.id) else { return }
         notifiedPermissionIDs.insert(request.id)
         if notifiedPermissionIDs.count > Self.maxNotifiedPermissionIDs {
@@ -2652,7 +3340,8 @@ final class SessionStore: ObservableObject {
         let permissionSessionID = request.sessionID
         Task {
             try? await Task.sleep(nanoseconds: 10_000_000_000)
-            guard pendingPermissions.contains(where: { $0.id == request.id }),
+            guard !isDeleted(permissionSessionID),
+                  pendingPermissions.contains(where: { $0.id == request.id }),
                   notifiedPermissionIDs.contains(request.id),
                   !(NSApp?.isActive ?? false) else { return }
             let content = UNMutableNotificationContent()
@@ -2674,6 +3363,11 @@ final class SessionStore: ObservableObject {
     }
 
     private func upsert(_ session: Session) {
+        // `session.created`/`session.updated` name the id inside `info`
+        // rather than as a top-level property, so the event-level tombstone
+        // guard cannot see it. A late create echo must not re-add a session
+        // the user just deleted.
+        guard !isDeleted(session.id) else { return }
         if let index = sessions.firstIndex(where: { $0.id == session.id }) {
             sessions[index] = session
         } else {
@@ -2753,8 +3447,11 @@ final class SessionStore: ObservableObject {
     /// at most every ~30ms — frequent enough to feel like continuous typing,
     /// still coalescing the bursts delivered by SSE frames.
     private func append(_ delta: String, to partID: String, in messageID: String, sessionID: String) {
+        // Record activity before the visibility guard: a background run that
+        // is streaming normally must not look stalled the moment the user
+        // switches back to it.
+        noteStreamActivity(for: sessionID)
         guard sessionID == selectedSessionID else { return }
-        lastStreamActivity = Date()
         pendingDeltas[partID, default: ""] += delta
         if let buffered = pendingDeltas[partID], buffered.utf8.count > Self.maxPendingDeltaBytesPerPart {
             pendingDeltas[partID] = String(buffered.suffix(Self.maxPendingDeltaBytesPerPart))
@@ -2847,7 +3544,9 @@ final class SessionStore: ObservableObject {
         pendingDeltas = unresolved
         lastDeltaFlush = Date()
         if mutated {
-            lastStreamActivity = Date()
+            if let id = selectedSessionID {
+                noteStreamActivity(for: id)
+            }
             streamTick += 1
         }
     }
@@ -2871,9 +3570,10 @@ final class SessionStore: ObservableObject {
     func regenerateLastResponse() async {
         guard let id = selectedSessionID,
               let user = messages.last(where: { $0.info.role == "user" }) else { return }
+        guard !isDeleted(id) else { return }
         let prompt = lastSentPromptBySession[id] ?? PromptSnapshot(
             text: user.parts
-                .filter { $0.type == "text" }
+                .filter { $0.type == "text" && !$0.isInjected }
                 .compactMap(\.text)
                 .joined(separator: "\n"),
             model: selectedModel,
@@ -2888,8 +3588,10 @@ final class SessionStore: ObservableObject {
                 )
             }
         )
-        await revert(to: user)
-        guard selectedSessionID == id else { return }
+        // Re-sending after a failed rollback would append a second turn
+        // instead of regenerating the last one.
+        guard await revert(to: user) else { return }
+        guard selectedSessionID == id, !isDeleted(id) else { return }
         inlineErrorsBySession.removeValue(forKey: id)
         if !performSend(prompt, sessionID: id) {
             enqueue(QueuedPrompt(prompt: prompt), for: id)

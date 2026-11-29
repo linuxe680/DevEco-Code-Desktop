@@ -252,6 +252,76 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertNil(store.selectedSessionID)
     }
 
+    // MARK: Late work after deletion
+
+    /// A prompt_async/abort/SSE frame can land after the user deleted the
+    /// conversation. Those continuations used to re-create per-session state
+    /// (busy/unread badges, completion notifications, permission cards).
+    func testLateSessionEventsForDeletedSessionAreIgnored() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s_other"
+        store.markSessionDeletedForTesting("ses_gone")
+
+        store.handle(try event(
+            #"{"type":"session.status","properties":{"sessionID":"ses_gone","status":{"type":"busy"}}}"#
+        ))
+        store.handle(try event(
+            #"{"type":"session.idle","properties":{"sessionID":"ses_gone"}}"#
+        ))
+        store.handle(try event(
+            #"{"type":"permission.asked","properties":{"id":"p_late","sessionID":"ses_gone","permission":"bash","patterns":["x"]}}"#
+        ))
+        store.handle(try event(
+            #"{"type":"question.asked","properties":{"id":"q_late","sessionID":"ses_gone","questions":[{"question":"Continue?","header":"Q","options":[{"label":"Yes"}]}]}}"#
+        ))
+
+        XCTAssertNil(store.indicator(for: "ses_gone"))
+        XCTAssertTrue(store.pendingPermissions.isEmpty)
+        XCTAssertTrue(store.pendingQuestions.isEmpty)
+        XCTAssertFalse(store.isSending)
+    }
+
+    /// `session.created`/`session.updated` carry the id inside `info`, not as
+    /// a top-level property, so the event-level guard cannot see it.
+    func testLateSessionCreatedEchoDoesNotResurrectDeletedSession() throws {
+        let store = SessionStore()
+        store.markSessionDeletedForTesting("ses_gone")
+
+        store.handle(try event(
+            #"{"type":"session.created","properties":{"info":{"id":"ses_gone","title":"late echo"}}}"#
+        ))
+
+        XCTAssertTrue(store.sessions.isEmpty)
+    }
+
+    /// A transcript snapshot requested before the delete must not repopulate
+    /// the cache afterwards (it also keeps the message-cache accounting sane).
+    func testLateMessageSnapshotIsNotCachedForDeletedSession() {
+        let store = SessionStore()
+        store.markSessionDeletedForTesting("ses_gone")
+
+        store.cacheMessagesForTesting(
+            [MessageRecord(
+                info: MessageInfo(id: "m_late", role: "assistant", modelID: nil, providerID: nil),
+                parts: [Part(id: "p_late", type: "text", text: "late")]
+            )],
+            for: "ses_gone"
+        )
+
+        XCTAssertEqual(store.messageCacheEntryCountForTesting(), 0)
+        XCTAssertEqual(store.messageCacheCharactersForTesting, 0)
+    }
+
+    func testSelectingDeletedSessionIsIgnored() {
+        let store = SessionStore()
+        store.selectedSessionID = "s_keep"
+        store.markSessionDeletedForTesting("ses_gone")
+
+        store.select("ses_gone")
+
+        XCTAssertEqual(store.selectedSessionID, "s_keep")
+    }
+
     func testApplyingDeletionClearsTodosDiffsAndInlineError() throws {
         let store = SessionStore()
         store.sessions = [
@@ -265,6 +335,26 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertTrue(store.todos.isEmpty)
         XCTAssertTrue(store.diffs.isEmpty)
         XCTAssertNil(store.inlineError)
+    }
+
+    /// The cached launch selection must never point at the session that was
+    /// just deleted, otherwise the next launch restores a dead row.
+    func testApplyingDeletionPersistsNewSelection() throws {
+        let store = SessionStore()
+        let keep = Session(id: "ses_keep", title: "keep", directory: nil, time: nil, revert: nil)
+        let gone = Session(id: "ses_gone", title: "gone", directory: nil, time: nil, revert: nil)
+        store.sessions = [gone, keep]
+        store.select("ses_gone")
+
+        store.handle(try event(
+            #"{"type":"session.deleted","properties":{"sessionID":"ses_gone"}}"#
+        ))
+
+        XCTAssertEqual(store.selectedSessionID, "ses_keep")
+        XCTAssertEqual(
+            UserDefaults.standard.string(forKey: "cachedSelectedSession"),
+            "ses_keep"
+        )
     }
 
     func testDisconnectClearsGlobalConsentAndSelection() throws {
@@ -322,6 +412,42 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertTrue(store.pendingPermissions.isEmpty, "banner and Dock badge must clear before the network reply lands")
     }
 
+    /// Without a server there is nowhere for the reply to go. The optimistic
+    /// dismissal must be reversible so the reconnect refresh restores it.
+    func testPermissionReplyWithoutServerKeepsCardVisible() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.handle(try event(
+            #"{"type":"permission.asked","properties":{"id":"p_offline","sessionID":"s1","permission":"bash","patterns":["x"]}}"#
+        ))
+        let request = try XCTUnwrap(store.pendingPermissions.first)
+
+        store.reply(to: request, reply: "once")
+
+        XCTAssertTrue(store.pendingPermissions.isEmpty)
+        XCTAssertFalse(
+            store.isPermissionReplyDismissedForTesting("p_offline"),
+            "a reply that never reached the server must not be tombstoned"
+        )
+    }
+
+    /// A failed reply must not leave the answered card hidden behind the
+    /// tombstone; the user needs a retry target.
+    func testFailedQuestionReplyRestoresCardAndDraft() async throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.handle(try event(
+            #"{"type":"question.asked","properties":{"id":"q_retry","sessionID":"s1","questions":[{"question":"Continue?","header":"Q","options":[{"label":"Yes"}]}]}}"#
+        ))
+        let request = try XCTUnwrap(store.pendingQuestions.first)
+        store.testSetQuestionDraft(for: request.id, index: 0, labels: ["Yes"])
+
+        await store.answer(request, answers: [["Yes"]])
+
+        XCTAssertEqual(store.pendingQuestions.map(\.id), ["q_retry"])
+        XCTAssertEqual(store.questionDraftSelections(for: request.id)[0], ["Yes"])
+    }
+
     func testBackgroundCompletionBecomesUnreadAndClearsOnOpen() throws {
         let store = SessionStore()
         store.selectedSessionID = "s1"
@@ -345,6 +471,119 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertTrue(store.questionDraftSelections(for: "q2").isEmpty)
         store.clearQuestionDraft(for: "q1")
         XCTAssertTrue(store.questionDraftSelections(for: "q1").isEmpty)
+    }
+
+    /// A late reply event must also drop the draft; otherwise a future ask
+    /// reusing the card id could inherit stale selections.
+    func testQuestionRepliedEventClearsItsDraft() throws {
+        let store = SessionStore()
+        store.testSetQuestionDraft(for: "q_done", index: 0, labels: ["A"])
+        store.handle(try event(
+            #"{"type":"question.replied","properties":{"requestID":"q_done"}}"#
+        ))
+
+        XCTAssertTrue(store.questionDraftSelections(for: "q_done").isEmpty)
+    }
+
+    /// An answer submitted from another client can race ahead of the local
+    /// `question.asked` replay. The tombstone must win, or the card stays on
+    /// screen until the user answers it a second time.
+    func testLateQuestionAskDoesNotResurrectRepliedCard() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.handle(try event(
+            #"{"type":"question.replied","properties":{"requestID":"q_late"}}"#
+        ))
+        store.handle(try event(
+            #"{"type":"question.asked","properties":{"id":"q_late","sessionID":"s1","questions":[{"question":"Continue?","header":"Q","options":[{"label":"Yes"}]}]}}"#
+        ))
+
+        XCTAssertTrue(store.pendingQuestions.isEmpty)
+    }
+
+    /// Compaction is per session: switching away must not cancel or visually
+    /// clear the other conversation's in-progress state.
+    func testCompactingStateIsScopedToSession() {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.isCompacting = true
+        XCTAssertTrue(store.isCompacting)
+
+        store.select("s2")
+        XCTAssertFalse(store.isCompacting)
+        store.isCompacting = true
+        XCTAssertTrue(store.isCompacting)
+
+        store.select("s1")
+        XCTAssertTrue(store.isCompacting)
+        store.isCompacting = false
+        XCTAssertFalse(store.isCompacting)
+        store.select("s2")
+        XCTAssertTrue(store.isCompacting)
+    }
+
+    /// A busy background session emits status/delta traffic too. That traffic
+    /// must not keep resetting the visible session's stall clock, or a truly
+    /// silent foreground run would never show the hint.
+    func testStreamActivityIsScopedToSession() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.handle(try event(
+            #"{"type":"session.status","properties":{"sessionID":"s1","status":{"type":"busy"}}}"#
+        ))
+        store.setLastStreamActivityForTesting(Date().addingTimeInterval(-200), for: "s1")
+        XCTAssertTrue(store.isStreamStalled)
+
+        store.handle(try event(
+            #"{"type":"session.status","properties":{"sessionID":"s2","status":{"type":"busy"}}}"#
+        ))
+        XCTAssertTrue(store.isStreamStalled, "background activity must not refresh the visible session")
+
+        store.handle(try event(
+            #"{"type":"session.status","properties":{"sessionID":"s1","status":{"type":"busy"}}}"#
+        ))
+        XCTAssertFalse(store.isStreamStalled)
+    }
+
+    /// Each conversation keeps its own last-activity timestamp, so switching
+    /// back to a stalled run shows the hint instead of borrowing the other
+    /// session's fresh clock.
+    func testSelectRestoresPerSessionStallClock() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.handle(try event(
+            #"{"type":"session.status","properties":{"sessionID":"s1","status":{"type":"busy"}}}"#
+        ))
+        store.handle(try event(
+            #"{"type":"session.status","properties":{"sessionID":"s2","status":{"type":"busy"}}}"#
+        ))
+        store.setLastStreamActivityForTesting(Date().addingTimeInterval(-200), for: "s1")
+
+        store.select("s2")
+        XCTAssertFalse(store.isStreamStalled)
+
+        store.select("s1")
+        XCTAssertTrue(store.isStreamStalled)
+    }
+
+    /// Deltas for a background run are not painted, but they still prove the
+    /// run is alive. Switching back must not show the stall hint immediately.
+    func testBackgroundDeltaRefreshesItsOwnStallClock() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s_busy"
+        store.handle(try event(
+            #"{"type":"session.status","properties":{"sessionID":"s_busy","status":{"type":"busy"}}}"#
+        ))
+        store.setLastStreamActivityForTesting(Date().addingTimeInterval(-200), for: "s_busy")
+        store.select("s_other")
+        XCTAssertFalse(store.isStreamStalled)
+
+        store.handle(try event(
+            #"{"type":"message.part.delta","properties":{"sessionID":"s_busy","messageID":"m1","partID":"p1","field":"text","delta":"still working"}}"#
+        ))
+
+        store.select("s_busy")
+        XCTAssertFalse(store.isStreamStalled, "a streaming background run must not look stalled")
     }
 
     func testMessageSnapshotCacheIsBounded() {
@@ -396,5 +635,152 @@ final class SessionIsolationTests: XCTestCase {
 
         XCTAssertEqual(store.messageCacheEntryCountForTesting(), 0)
         XCTAssertEqual(store.messageCacheCharactersForTesting, 0)
+    }
+
+    /// Disconnecting because the server died must not wipe the list: the rows
+    /// are still valid server-side, and an empty sidebar made a restart look
+    /// like data loss.
+    func testDisconnectKeepsKnownSessions() {
+        let store = SessionStore()
+        store.sessions = [
+            Session(id: "ses_keep", title: "keep", directory: nil, time: nil, revert: nil)
+        ]
+        store.selectedSessionID = "ses_keep"
+
+        store.disconnect()
+
+        XCTAssertEqual(store.sessions.map(\.id), ["ses_keep"])
+        XCTAssertNil(store.selectedSessionID)
+    }
+
+    /// A short server snapshot (restart, pagination) must not discard what the
+    /// user was typing in the selected session.
+    func testVanishedSessionKeepsSelectionAndDraft() {
+        let store = SessionStore()
+        store.sessions = [
+            Session(id: "ses_gone", title: "gone", directory: nil, time: nil, revert: nil),
+            Session(id: "ses_live", title: "live", directory: nil, time: nil, revert: nil)
+        ]
+        store.select("ses_gone")
+        store.draft = "half-written prompt"
+
+        store.forgetVanishedSessionForTesting("ses_gone")
+
+        XCTAssertEqual(store.selectedSessionID, "ses_gone")
+        XCTAssertEqual(store.draft, "half-written prompt")
+        XCTAssertEqual(store.selectedSession?.id, "ses_gone")
+        XCTAssertTrue(store.messages.isEmpty)
+    }
+
+    /// Keeping the placeholder must not cost the user their draft: sending to
+    /// a session the server no longer has would 404 after the composer was
+    /// already cleared.
+    func testSendingToVanishedSessionKeepsDraft() {
+        let store = SessionStore()
+        store.connect(baseURL: URL(string: "http://127.0.0.1:4199")!)
+        store.sessions = [
+            Session(id: "ses_gone", title: "gone", directory: nil, time: nil, revert: nil)
+        ]
+        store.select("ses_gone")
+        store.draft = "half-written prompt"
+        store.forgetVanishedSessionForTesting("ses_gone")
+
+        store.send()
+
+        XCTAssertEqual(store.draft, "half-written prompt")
+        XCTAssertNotNil(store.errorMessage)
+        XCTAssertTrue(store.isSessionDeletedForTesting("ses_gone") == false)
+    }
+
+    /// `forgetVanishedSession` blanks the transcript. When the row comes back
+    /// the pane must fetch it again, otherwise a live conversation looks like
+    /// a brand-new empty one.
+    func testVanishedSessionReloadsTranscriptAfterRecovery() {
+        XCTAssertTrue(SessionStore.shouldReloadAfterRecovery(
+            recovered: "ses_back",
+            selected: "ses_back",
+            messagesEmpty: true,
+            isLoading: false
+        ))
+        XCTAssertFalse(SessionStore.shouldReloadAfterRecovery(
+            recovered: "ses_back",
+            selected: "ses_other",
+            messagesEmpty: true,
+            isLoading: false
+        ), "the user switched away; that pane must not be repainted")
+        XCTAssertFalse(SessionStore.shouldReloadAfterRecovery(
+            recovered: "ses_back",
+            selected: "ses_back",
+            messagesEmpty: false,
+            isLoading: false
+        ), "a painted transcript must not flash back to the snapshot")
+        XCTAssertFalse(SessionStore.shouldReloadAfterRecovery(
+            recovered: "ses_back",
+            selected: "ses_back",
+            messagesEmpty: true,
+            isLoading: true
+        ), "a snapshot is already in flight")
+    }
+
+    /// The placeholder must be distinguishable from a genuinely empty
+    /// conversation so the pane can explain what happened.
+    func testVanishedSessionExposesPlaceholderState() {
+        let store = SessionStore()
+        store.sessions = [
+            Session(id: "ses_gone", title: "gone", directory: nil, time: nil, revert: nil)
+        ]
+        store.select("ses_gone")
+        XCTAssertFalse(store.isSelectedSessionVanished)
+
+        // `refresh()` replaces the list before dropping per-session state.
+        store.sessions = []
+        store.forgetVanishedSessionForTesting("ses_gone")
+
+        XCTAssertTrue(store.isSelectedSessionVanished)
+        XCTAssertEqual(store.selectedSession?.displayTitle, NSLocalizedString("Recovered draft", comment: ""))
+    }
+
+    /// A background snapshot can be in flight when the user selects that
+    /// session. The snapshot must then paint the visible transcript instead
+    /// of only warming the cache (which left a blank pane and a stuck spinner).
+    func testLateBackgroundSnapshotPaintsAfterSelection() {
+        let store = SessionStore()
+        store.selectedSessionID = "s_other"
+        let snapshot = [
+            MessageRecord(
+                info: MessageInfo(id: "m_late", role: "assistant"),
+                parts: [Part(id: "p_late", type: "text", text: "background answer")]
+            )
+        ]
+
+        store.selectedSessionID = "s_late"
+        store.applyMessageSnapshotForTesting(snapshot, sessionID: "s_late")
+
+        XCTAssertEqual(store.messages.map(\.id), ["m_late"])
+        XCTAssertEqual(store.messageCacheEntryCountForTesting(), 1)
+    }
+
+    /// The same snapshot for a session that is still in the background must
+    /// stay cache-only; it must not replace the visible transcript.
+    func testBackgroundSnapshotStillStaysCacheOnly() {
+        let store = SessionStore()
+        store.selectedSessionID = "s_visible"
+        store.messages = [
+            MessageRecord(
+                info: MessageInfo(id: "m_visible", role: "assistant"),
+                parts: [Part(id: "p_visible", type: "text", text: "visible")]
+            )
+        ]
+        let background = [
+            MessageRecord(
+                info: MessageInfo(id: "m_background", role: "assistant"),
+                parts: [Part(id: "p_background", type: "text", text: "hidden")]
+            )
+        ]
+
+        store.applyMessageSnapshotForTesting(background, sessionID: "s_background")
+
+        XCTAssertEqual(store.messages.map(\.id), ["m_visible"])
+        XCTAssertEqual(store.messageCacheEntryCountForTesting(), 1)
     }
 }

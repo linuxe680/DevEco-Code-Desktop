@@ -46,8 +46,11 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (!store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !store.attachments.isEmpty)
             && store.selectedSessionID != nil
+            && store.isConnected
+            && !store.isSelectedSessionVanished
     }
 
     @State private var historyIndex: Int?
@@ -579,6 +582,26 @@ struct ChatView: View {
         .padding(.top, 64)
     }
 
+    /// The selected row is a local placeholder: the server's latest session
+    /// list does not contain it. Showing the starter prompts here would imply
+    /// the conversation is empty and invite a prompt that cannot be sent.
+    private var unavailableConversationState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "questionmark.folder")
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(NSLocalizedString("This conversation is no longer available on the server.", comment: ""))
+                .font(.system(size: 15, weight: .semibold))
+            Text(NSLocalizedString("Your draft was kept. Start a new session to send it.", comment: ""))
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: 420)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 80)
+    }
+
     /// Full request context of the last assistant turn versus the selected
     /// model's limit. The same 20k context appears on every reply in a long
     /// chat, so this drives a warning near the limit instead of a permanent
@@ -646,6 +669,12 @@ struct ChatView: View {
         }
         if let notice = row.modelChangeNotice {
             TimelineDivider(text: notice, symbol: "cube")
+        }
+        if row.isCompaction {
+            TimelineDivider(
+                text: NSLocalizedString("Context compacted", comment: "timeline divider for a server-side context compaction"),
+                symbol: "arrow.down.right.and.arrow.up.left"
+            )
         }
         MessageBubble(
             message: row.message,
@@ -1146,6 +1175,17 @@ struct ChatView: View {
         return queuedStripHeight
     }
 
+    /// An attachment-only prompt has no text; show its filenames so the
+    /// queued row is not a blank line with only a paperclip count.
+    private func queuedDisplayText(_ queued: SessionStore.QueuedPrompt) -> String {
+        if !queued.text.isEmpty { return queued.text }
+        let names = queued.attachments.compactMap(\.filename)
+        if names.isEmpty {
+            return NSLocalizedString("Attachment", comment: "queued attachment-only prompt")
+        }
+        return names.joined(separator: ", ")
+    }
+
     private var sessionArea: some View {
         VStack(spacing: 0) {
             if store.needsConsent {
@@ -1191,7 +1231,7 @@ struct ChatView: View {
                         todoProgress: store.todos.isEmpty ? nil : "\(store.todos.filter(\.isDone).count)/\(store.todos.count)",
                         retryInfo: store.retryInfo,
                         isThinking: runningTool == nil,
-                        stalled: Date().timeIntervalSince(store.lastStreamActivity) > 60
+                        stalled: store.isStreamStalled
                     ) {
                         store.abort()
                     }
@@ -1212,7 +1252,11 @@ struct ChatView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 80)
                         } else if store.messages.isEmpty && searchQuery.isEmpty {
-                            newConversationState
+                            if store.isSelectedSessionVanished {
+                                unavailableConversationState
+                            } else {
+                                newConversationState
+                            }
                         } else {
                             // The hover strip now lives inside each message
                             // row, so the inter-message gap is reduced by the
@@ -1332,7 +1376,7 @@ struct ChatView: View {
                             Image(systemName: "clock")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
-                            Text(queued.text)
+                            Text(queuedDisplayText(queued))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)

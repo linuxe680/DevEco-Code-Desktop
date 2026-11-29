@@ -143,7 +143,10 @@ struct ProvidersView: View {
                                         .background(Color.purple.opacity(0.18))
                                         .clipShape(Capsule())
                                 }
-                                Text("\(model.context / 1000)k ctx")
+                                Text(String(
+                                    format: NSLocalizedString("%lldk ctx", comment: "model context window"),
+                                    model.context / 1000
+                                ))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -160,7 +163,10 @@ struct ProvidersView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text("\(provider.models.count) models")
+                        Text(String(
+                            format: NSLocalizedString("%lld models", comment: "provider model count"),
+                            provider.models.count
+                        ))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Button {
@@ -200,7 +206,10 @@ struct ProvidersView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text("\(item.modelCount) models")
+                    Text(String(
+                        format: NSLocalizedString("%lld models", comment: "provider model count"),
+                        item.modelCount
+                    ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let envKey = item.env?.first, !envKey.isEmpty {

@@ -89,11 +89,21 @@ enum TranscriptExporter {
     ) {
         switch part.type {
         case "text":
-            if let text = part.text, !text.isEmpty {
-                lines.append(escapePlainText ? escapeMarkdown(text) : text)
-                lines.append("")
+            // Synthetic parts are the server's attachment/reminder context,
+            // not something either side wrote in the conversation.
+            guard !part.isInjected else { return }
+            if let text = part.text {
+                // Assistant output can carry bookkeeping lines ("💡 Recalled
+                // …") that the transcript hides; an export must not leak
+                // them back into the conversation.
+                let visible = visiblePartText(text, useMarkdown: !escapePlainText)
+                if !visible.isEmpty {
+                    lines.append(escapePlainText ? escapeMarkdown(visible) : visible)
+                    lines.append("")
+                }
             }
         case "reasoning":
+            guard !part.isInjected else { return }
             if let text = part.text, !text.isEmpty {
                 lines.append("<details><summary>\(NSLocalizedString("Thinking", comment: "export section"))</summary>")
                 lines.append("")
@@ -103,6 +113,7 @@ enum TranscriptExporter {
                 lines.append("")
             }
         case "tool":
+            guard !part.isInjected else { return }
             let status = part.state?.summary ?? ""
             let title = part.state?.title.map { " — \($0)" } ?? ""
             lines.append("> 🔨 **\(escapeMarkdown(Theme.toolName(part.tool)))** \(escapeMarkdown(status))\(escapeMarkdown(title))")

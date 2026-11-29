@@ -25,7 +25,9 @@ struct ComposerState {
         isBusy: Bool
     ) -> Submission? {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
+        // An image or file on its own is a valid prompt: the server turns the
+        // file part into context and accepts a message with no text part.
+        guard !text.isEmpty || !attachments.isEmpty else { return nil }
         let snapshot = SessionStore.PromptSnapshot(
             text: text,
             model: model,
@@ -89,7 +91,9 @@ struct ComposerState {
         removeQueued(id: prompt.id)
 
         let currentText = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !currentText.isEmpty {
+        // An attachment-only draft is still unsent content; re-queue it as a
+        // whole instead of merging its files into the prompt being edited.
+        if !currentText.isEmpty || !attachments.isEmpty {
             let current = SessionStore.PromptSnapshot(
                 text: currentText,
                 model: model,

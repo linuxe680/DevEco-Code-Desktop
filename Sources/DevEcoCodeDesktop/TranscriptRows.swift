@@ -22,6 +22,10 @@ struct MessageRow {
     var tools: ToolRunGroup?
     let isDateDivider: Bool
     let modelChangeNotice: String?
+    /// The server records an automatic/manual context compaction as a bare
+    /// `compaction` part on a user-role message. It has no text of its own,
+    /// so the row renders as a timeline divider instead of an empty bubble.
+    var isCompaction: Bool = false
 }
 
 /// Everything a row derives from its neighbours. Deliberately holds no
@@ -34,6 +38,7 @@ private struct RowDecoration {
     var tools: ToolRunGroup?
     var isDateDivider = false
     var modelChangeNotice: String?
+    var isCompaction = false
 }
 
 /// Derives transcript rows incrementally.
@@ -150,7 +155,8 @@ final class TranscriptRowCache {
                 thinking: decoration.thinking,
                 tools: decoration.tools,
                 isDateDivider: decoration.isDateDivider,
-                modelChangeNotice: decoration.modelChangeNotice
+                modelChangeNotice: decoration.modelChangeNotice,
+                isCompaction: decoration.isCompaction
             )
         }
     }
@@ -163,7 +169,7 @@ final class TranscriptRowCache {
         }
         let result = messages.filter { message in
             message.parts.contains {
-                ($0.text ?? "").localizedCaseInsensitiveContains(query)
+                !$0.isInjected && ($0.text ?? "").localizedCaseInsensitiveContains(query)
             }
         }
         searchRevision = revision
@@ -225,10 +231,17 @@ final class TranscriptRowCache {
                 .first(where: isModelChangeNotice)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             : nil
+        let compaction = decorations && message.parts.contains { $0.type == "compaction" }
 
         let rowIndex = state.decorations.count
         state.decorations.append(
-            RowDecoration(thinking: nil, tools: nil, isDateDivider: showDay, modelChangeNotice: notice)
+            RowDecoration(
+                thinking: nil,
+                tools: nil,
+                isDateDivider: showDay,
+                modelChangeNotice: notice,
+                isCompaction: compaction
+            )
         )
         state.foldedCount += 1
 

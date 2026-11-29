@@ -112,12 +112,15 @@ enum Theme {
         case "memory-read": key = NSLocalizedString("Memory Read", comment: "")
         case "memory-search": key = NSLocalizedString("Memory Search", comment: "")
         case "memory-write": key = NSLocalizedString("Memory Write", comment: "")
+        case "memory-delete": key = NSLocalizedString("Memory Delete", comment: "")
         case "skill": key = NSLocalizedString("Skill", comment: "")
         default:
             if raw.contains("memory") && raw.contains("search") {
                 key = NSLocalizedString("Memory Search", comment: "")
             } else if raw.contains("memory") && raw.contains("write") {
                 key = NSLocalizedString("Memory Write", comment: "")
+            } else if raw.contains("memory") && raw.contains("delete") {
+                key = NSLocalizedString("Memory Delete", comment: "")
             } else if raw.contains("memory") && raw.contains("read") {
                 key = NSLocalizedString("Memory Read", comment: "")
             } else if raw.contains("web") && raw.contains("search") {

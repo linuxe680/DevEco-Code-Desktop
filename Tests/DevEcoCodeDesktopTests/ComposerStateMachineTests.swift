@@ -39,6 +39,26 @@ final class ComposerStateMachineTests: XCTestCase {
         XCTAssertNil(state.submit(model: nil, variant: nil, isBusy: false))
     }
 
+    func testSubmitAttachmentOnlyDraftProducesSnapshot() {
+        var state = ComposerState()
+        state.draft = "  \n"
+        state.attachments = [attachment("screenshot.png")]
+
+        let submission = state.submit(model: "p/m", variant: nil, isBusy: false)
+
+        XCTAssertEqual(submission?.snapshot.text, "")
+        XCTAssertEqual(submission?.snapshot.attachments.map(\.filename), ["screenshot.png"])
+        XCTAssertEqual(submission?.queued, false)
+        XCTAssertTrue(state.attachments.isEmpty)
+    }
+
+    func testSubmitEmptyDraftWithoutAttachmentsStillReturnsNil() {
+        var state = ComposerState()
+        state.draft = ""
+        state.attachments = []
+        XCTAssertNil(state.submit(model: nil, variant: nil, isBusy: false))
+    }
+
     func testEnqueueRemoveAndReorder() {
         var state = ComposerState()
         let first = QueuedPrompt(text: "first", model: nil)
@@ -114,6 +134,22 @@ final class ComposerStateMachineTests: XCTestCase {
         XCTAssertEqual(state.draft, "with attachment")
         XCTAssertEqual(state.attachments.map(\.filename), ["queued.txt"])
         XCTAssertTrue(state.queue.isEmpty)
+    }
+
+    func testEditQueuedRequeuesAttachmentOnlyDraft() {
+        var state = ComposerState()
+        let queued = QueuedPrompt(text: "queued", model: nil)
+        state.enqueue(queued)
+        state.draft = ""
+        state.attachments = [attachment("draft.png")]
+
+        state.editQueued(queued, model: nil, variant: nil)
+
+        XCTAssertEqual(state.draft, "queued")
+        XCTAssertEqual(state.queue.count, 1)
+        XCTAssertEqual(state.queue.first?.text, "")
+        XCTAssertEqual(state.queue.first?.attachments.map(\.filename), ["draft.png"])
+        XCTAssertTrue(state.attachments.isEmpty)
     }
 
     func testEditQueuedPreservesQueuedVariant() {

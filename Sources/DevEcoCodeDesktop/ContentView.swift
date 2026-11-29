@@ -27,11 +27,6 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if server.state != .running || store.isReconnecting || store.streamRejected {
-                ConnectionStatusStrip()
-                Divider()
-            }
-
             Group {
                 switch section {
                 case .sessions:
@@ -64,6 +59,15 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            // The status strip sits under the panes so the sidebar and chat
+            // headers keep the window's top edge (and the traffic lights).
+            // It used to render above them, where it covered the close /
+            // minimize / zoom buttons and pushed every header down.
+            if server.state != .running || store.isReconnecting || store.streamRejected {
+                Divider()
+                ConnectionStatusStrip()
+            }
+
             if store.updateAvailable {
                 Divider()
                 HStack {
@@ -81,7 +85,12 @@ struct ContentView: View {
                 .padding(.vertical, 6)
                 .background(Theme.bannerInfo)
             }
-            if let error = store.errorMessage ?? providers.errorMessage ?? server.errorMessage {
+            // The strip above already renders the server's own failure text.
+            // Showing it again in this banner duplicated the same sentence at
+            // the bottom of the window.
+            let bannerError = store.errorMessage ?? providers.errorMessage
+                ?? (server.state == .running ? server.errorMessage : nil)
+            if let error = bannerError {
                 Divider()
                 HStack {
                     Image(systemName: "exclamationmark.triangle")

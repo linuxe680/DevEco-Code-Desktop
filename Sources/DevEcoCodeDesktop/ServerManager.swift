@@ -2,6 +2,40 @@ import Foundation
 import AppKit
 import os
 
+/// Serializes stop-then-start sequences. A restart owns the gate with a
+/// token; a Stop, quit or data restore cancels the gate, so the stale restart
+/// cannot boot a replacement after the user asked for the server to stay down.
+struct RestartGate {
+    private(set) var inFlight = false
+    private(set) var token: UInt64 = 0
+
+    /// Claims the gate. Returns nil when a restart already owns it.
+    mutating func begin() -> UInt64? {
+        guard !inFlight else { return nil }
+        inFlight = true
+        token &+= 1
+        return token
+    }
+
+    /// Invalidates any restart currently waiting on the old process group.
+    mutating func cancel() {
+        token &+= 1
+        inFlight = false
+    }
+
+    func owns(_ candidate: UInt64) -> Bool {
+        inFlight && token == candidate
+    }
+
+    /// Releases the gate only for the restart that still owns it.
+    @discardableResult
+    mutating func finish(_ candidate: UInt64) -> Bool {
+        guard owns(candidate) else { return false }
+        inFlight = false
+        return true
+    }
+}
+
 @MainActor
 final class ServerManager: ObservableObject {
     enum State: String {
@@ -29,6 +63,7 @@ final class ServerManager: ObservableObject {
     struct StartupPlan: Sendable {
         let executable: URL
         let port: UInt16
+        let dataDirectory: URL
         let logURL: URL
         let environment: [String: String]
     }
@@ -59,11 +94,11 @@ final class ServerManager: ObservableObject {
     private var logHandle: FileHandle?
     private var healthTask: Task<Void, Never>?
     private var startupActivity: NSObjectProtocol?
-    /// Guards against two concurrent boot/restart sequences (e.g. switching
-    /// projects while a failed boot is being replaced). Without it the old
-    /// Node process could still be alive when the replacement starts, leaving
-    /// two servers sharing one data directory and the port climbing.
-    private var restartInFlight = false
+    /// Owns stop-then-start sequences (project switch, failed-boot retry).
+    private var restartGate = RestartGate()
+    /// Guards against two concurrent cold-start plans (the expensive binary /
+    /// port / directory resolution that runs before `launchServer`).
+    private var startupInFlight = false
     /// Incremented on every start/stop so a cancelled health task can tell it
     /// no longer owns the current launch's state.
     private var launchGeneration = 0
@@ -111,11 +146,7 @@ final class ServerManager: ObservableObject {
         UserDefaults.standard.set(url.path, forKey: Self.directoryKey)
         rememberRecent(url)
         if state != .stopped {
-            guard !restartInFlight else { return }
-            restartInFlight = true
-            Task { @MainActor [weak self] in
-                await self?.restartAfterStop()
-            }
+            requestRestart()
         }
     }
 
@@ -140,17 +171,13 @@ final class ServerManager: ObservableObject {
             if state == .failed {
                 // A failed/unhealthy boot can leave a live child behind.
                 // Retry means "replace it", not "do nothing".
-                guard !restartInFlight else { return }
-                restartInFlight = true
-                Task { @MainActor [weak self] in
-                    await self?.restartAfterStop()
-                }
+                requestRestart()
             } else {
                 return
             }
             return
         }
-        guard !restartInFlight else { return }
+        guard !startupInFlight, !restartGate.inFlight else { return }
         beginStartupActivity()
         launchGeneration += 1
         let generation = launchGeneration
@@ -158,7 +185,7 @@ final class ServerManager: ObservableObject {
         errorMessage = nil
         failureReason = nil
         logTail = ""
-        restartInFlight = true
+        startupInFlight = true
         // A previous run may have been killed before `applicationWillTerminate`
         // (pkill, crash, force quit), leaving `deveco serve` orphaned on an
         // old port. Reap it off the main thread: `ps` + the SIGTERM grace
@@ -176,12 +203,10 @@ final class ServerManager: ObservableObject {
                 return ServerManager.prepareStartupPlan(projectDirectory: project)
             }.value
             guard generation == self.launchGeneration else { return }
-            self.restartInFlight = false
-            // `openProject` returns early while `restartInFlight` is true, so a
-            // project switch made during this plan is never turned into a
-            // restart. The plan still points at the old project (its PWD and
-            // data dir), so launching it would run the wrong project while the
-            // UI shows the new one. Discard the plan and boot again.
+            self.startupInFlight = false
+            // A project switch during the plan could not start its own
+            // restart (the startup was in flight), and this plan still points
+            // at the old project. Discard it and boot again.
             if project != self.projectDirectory {
                 self.start()
                 return
@@ -210,15 +235,6 @@ final class ServerManager: ObservableObject {
         let support = supportDirectory
         let dataDirectory = support.appendingPathComponent("deveco-data", isDirectory: true)
         let logURL = support.appendingPathComponent("server.log")
-        try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
-        // `createFile` leaves an existing file untouched, so the old run's
-        // tail would survive after the new output and `server.log` would grow
-        // without bound across launches. Truncate it explicitly.
-        FileManager.default.createFile(atPath: logURL.path, contents: nil)
-        if let logHandle = try? FileHandle(forWritingTo: logURL) {
-            try? logHandle.truncate(atOffset: 0)
-            try? logHandle.close()
-        }
 
         // deveco's launcher is a `#!/usr/bin/env node` script, so the child
         // needs Node.js on PATH even though GUI apps get a minimal PATH.
@@ -230,6 +246,7 @@ final class ServerManager: ObservableObject {
         return .ready(StartupPlan(
             executable: executable,
             port: port,
+            dataDirectory: dataDirectory,
             logURL: logURL,
             environment: environment
         ))
@@ -239,12 +256,14 @@ final class ServerManager: ObservableObject {
         guard generation == launchGeneration, state == .starting else { return }
         let executable: URL
         let port: UInt16
+        let dataDirectory: URL
         let logURL: URL
         let environment: [String: String]
         switch plan {
         case .ready(let ready):
             executable = ready.executable
             port = ready.port
+            dataDirectory = ready.dataDirectory
             logURL = ready.logURL
             environment = ready.environment
         case .devecoMissing:
@@ -266,6 +285,23 @@ final class ServerManager: ObservableObject {
             return
         }
         self.port = port
+
+        // Create and truncate the log only after the plan survived the
+        // generation check. A detached plan that has since been superseded by
+        // a stop/restore could otherwise truncate the newer run's log.
+        try? FileManager.default.createDirectory(
+            at: logURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try? FileManager.default.createDirectory(
+            at: dataDirectory,
+            withIntermediateDirectories: true
+        )
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        if let logHandle = try? FileHandle(forWritingTo: logURL) {
+            try? logHandle.truncate(atOffset: 0)
+            try? logHandle.close()
+        }
 
         // stdout/stderr 汇入同一个 Pipe，由本进程读取后写入日志文件并更新 logTail。
         let output = Pipe()
@@ -351,24 +387,32 @@ final class ServerManager: ObservableObject {
         }
     }
 
+    /// Starts one restart sequence, if none owns the gate already. Every
+    /// restart gets a token so only the sequence that still owns the gate may
+    /// clear it and boot again.
+    private func requestRestart() {
+        guard let token = restartGate.begin() else { return }
+        Task { @MainActor [weak self] in
+            await self?.restartAfterStop(token: token)
+        }
+    }
+
     /// Shared body of the project-switch / failed-boot retry sequences: stop
-    /// completely, then boot again — unless a teardown happened while we were
-    /// waiting. A user pressing Stop (or quitting) during the wait bumps
-    /// `launchGeneration` too, and reviving the server afterwards would
-    /// silently override that request.
-    private func restartAfterStop() async {
-        let generationBeforeStop = launchGeneration
-        await stopAndWait()
-        restartInFlight = false
-        guard launchGeneration == generationBeforeStop + 1 else { return }
+    /// completely, then boot again — unless a stop, quit or data restore
+    /// superseded this restart while it was waiting for the old process group.
+    private func restartAfterStop(token: UInt64) async {
+        // The restart itself tears the server down, so this teardown must not
+        // cancel the token it is running under.
+        await stopAndWait(cancelRestart: false)
+        guard restartGate.finish(token) else { return }
         start()
     }
 
     /// Stops the server and waits until its whole process group has exited.
     /// Restoring data must not race a still-running server that holds the
     /// data directory open.
-    func stopAndWait(timeout: TimeInterval = 5) async {
-        guard let launched = teardown() else { return }
+    func stopAndWait(timeout: TimeInterval = 5, cancelRestart: Bool = true) async {
+        guard let launched = teardown(cancelRestart: cancelRestart) else { return }
         launched.terminate(gracePeriod: 0)
         let exited = await Task.detached(priority: .userInitiated) {
             launched.waitUntilExit(timeout: timeout)
@@ -400,9 +444,15 @@ final class ServerManager: ObservableObject {
 
     /// Cancels monitors and clears app state, returning the process group that
     /// still needs to be signalled.
-    private func teardown(clearPIDFile: Bool = true) -> ProcessGroupLauncher.Launched? {
+    private func teardown(
+        clearPIDFile: Bool = true,
+        cancelRestart: Bool = true
+    ) -> ProcessGroupLauncher.Launched? {
         launchGeneration += 1
-        restartInFlight = false
+        startupInFlight = false
+        if cancelRestart {
+            restartGate.cancel()
+        }
         healthTask?.cancel()
         healthTask = nil
         monitorTask?.cancel()
@@ -454,9 +504,14 @@ final class ServerManager: ObservableObject {
         guard generation == launchGeneration, state == .starting else { return }
         state = .failed
         failureReason = .unhealthy
-        errorMessage = String(
-            format: NSLocalizedString("deveco serve did not become healthy. %@", comment: ""),
-            Self.redact(String(logTail.suffix(400)))
+        errorMessage = Self.failureDetail(from: logTail).map {
+            String(
+                format: NSLocalizedString("deveco serve did not become healthy. %@", comment: ""),
+                $0
+            )
+        } ?? NSLocalizedString(
+            "deveco serve did not become healthy. Check the server log for details.",
+            comment: ""
         )
         endStartupActivity()
     }
@@ -555,20 +610,96 @@ final class ServerManager: ObservableObject {
         state = .failed
         failureReason = .exited
         Log.server.error("deveco serve exited unexpectedly")
-        if logTail.contains("node: No such file or directory") {
-            errorMessage = String(
-                format: NSLocalizedString(
-                    "deveco serve could not find Node.js. Set the Node.js path in Settings → Server. Auto-detected: %@.",
+        // Keep both the marker check and the displayed detail on the same
+        // window. The full 20KB tail can still contain "node: No such file"
+        // from a previous launch, which used to produce a misleading "Node.js
+        // missing" message for an unrelated crash.
+        let tail = Self.redact(String(logTail.suffix(400)))
+        let looksLikeMissingNode = tail.localizedCaseInsensitiveContains("node: No such file")
+        let generation = launchGeneration
+        let detail = Self.failureDetail(from: tail)
+        // `resolveNodeDirectory()` can shell out (`command -v node`) and scan
+        // versioned installs. Running it here used to freeze the main actor
+        // for seconds exactly when the UI needs to show the failure.
+        Task { [weak self] in
+            let nodeDirectory = looksLikeMissingNode
+                ? await Task.detached(priority: .userInitiated) {
+                    ServerManager.resolveNodeDirectory()
+                }.value
+                : nil
+            guard let self,
+                  self.launchGeneration == generation,
+                  self.state == .failed,
+                  self.serverProcess == nil else { return }
+            if looksLikeMissingNode {
+                self.errorMessage = String(
+                    format: NSLocalizedString(
+                        "deveco serve could not find Node.js. Set the Node.js path in Settings → Server. Auto-detected: %@.",
+                        comment: ""
+                    ),
+                    nodeDirectory ?? NSLocalizedString("not found", comment: "")
+                )
+            } else {
+                self.errorMessage = detail.map {
+                    String(format: NSLocalizedString("deveco serve exited. %@", comment: ""), $0)
+                } ?? NSLocalizedString(
+                    "deveco serve exited. Check the server log for details.",
                     comment: ""
-                ),
-                Self.resolveNodeDirectory() ?? NSLocalizedString("not found", comment: "")
-            )
-        } else {
-            errorMessage = String(
-                format: NSLocalizedString("deveco serve exited. %@", comment: ""),
-                Self.redact(String(logTail.suffix(400)))
-            )
+                )
+            }
         }
+    }
+
+    /// Picks the line worth showing from a raw server log tail.
+    ///
+    /// `deveco serve` prints a startup banner and a password warning before
+    /// any real failure, so pasting the tail into the banner showed lines such
+    /// as "Warning: DEVECO_SERVER_PASSWORD is not set; server is unsecured."
+    /// as if they were the cause of the crash. Prefer the first real error
+    /// line: Node prints the message before its stack frames, so taking the
+    /// last non-banner line surfaced `at ModuleJob.run …` instead of the
+    /// cause. Drop the whole tail when nothing is left.
+    nonisolated static func failureDetail(from logTail: String) -> String? {
+        let bannerPrefixes = [
+            "warning:",
+            "deveco server listening on",
+            "server is unsecured",
+        ]
+        let noisePrefixes = [
+            "at ",
+            "^",
+            "node.js v",
+            "file://",
+        ]
+        let lines = logTail
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        func isBanner(_ candidate: String) -> Bool {
+            let lowered = candidate.lowercased()
+            return bannerPrefixes.contains(where: { lowered.hasPrefix($0) })
+        }
+        func isNoise(_ candidate: String) -> Bool {
+            let lowered = candidate.lowercased()
+            return noisePrefixes.contains(where: { lowered.hasPrefix($0) })
+        }
+        // A line that *starts* with an error marker wins over position, so a
+        // message after a source excerpt is still preferred to its stack
+        // frames. "throw new Error(…)" is a source excerpt, not the message.
+        let markers = [
+            "error:", "error ", "fatal", "uncaught", "typeerror",
+            "syntaxerror", "referenceerror", "rangeerror", "err!",
+        ]
+        let marked = lines.first { candidate in
+            guard !isBanner(candidate), !isNoise(candidate) else { return false }
+            let lowered = candidate.lowercased()
+            return markers.contains(where: { lowered.hasPrefix($0) })
+        }
+        let line = marked ?? lines.last {
+            !isBanner($0) && !isNoise($0)
+        }
+        guard let line else { return nil }
+        return String(line.prefix(300))
     }
 
     nonisolated private static func runDitto(_ arguments: [String], domain: String, timeout: TimeInterval = 120) throws {
@@ -692,9 +823,12 @@ final class ServerManager: ObservableObject {
         let safe = Self.redact(text)
         // Unbounded string concatenation on a chatty server is a slow memory
         // leak that eventually stalls the main thread. Trim every append.
-        logTail = String((logTail + safe).suffix(20_000))
+        logTail = String((logTail + safe).suffix(Self.maxLogTailCharacters))
         logHandle?.write(Data(safe.utf8))
     }
+
+    /// Upper bound for the in-memory log tail mirrored from `server.log`.
+    static let maxLogTailCharacters = 20_000
 
     /// One-clipboard support bundle: versions, paths, state, and the server
     /// log tail — enough to diagnose a report without asking follow-ups.

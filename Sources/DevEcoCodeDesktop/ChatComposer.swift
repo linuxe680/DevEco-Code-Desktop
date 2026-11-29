@@ -10,7 +10,7 @@ struct ActivityBar: View {
     let retryInfo: String?
     /// The agent is model-generating when no tool is executing.
     var isThinking: Bool = false
-    /// True when a run is active but no delta arrived for over a minute.
+    /// True when a run is active but no activity arrived for a long time.
     var stalled: Bool = false
     var onStop: () -> Void
 
@@ -46,7 +46,7 @@ struct ActivityBar: View {
                     .foregroundStyle(.orange)
                     .lineLimit(1)
             } else if stalled {
-                Text(NSLocalizedString("No output for over a minute — press Esc to stop.", comment: ""))
+                Text(NSLocalizedString("No output for a while — press Esc to stop.", comment: ""))
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
                     .lineLimit(1)

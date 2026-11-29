@@ -264,7 +264,6 @@ struct SessionListView: View {
         }
         .font(.system(size: 12, weight: .semibold))
         .foregroundStyle(.tertiary)
-        .textCase(.uppercase)
         .padding(.horizontal, 10)
         .padding(.top, 12)
         .padding(.bottom, 4)

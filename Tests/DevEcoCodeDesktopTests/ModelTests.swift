@@ -586,6 +586,154 @@ final class ModelTests: XCTestCase {
 }
 
 extension ModelTests {
+    func testSyntheticPartsAreMarkedInjectedAndExcludedFromSearch() throws {
+        let json = #"""
+        [{"info":{"id":"msg_u","role":"user"},"parts":[
+          {"id":"p_synthetic","type":"text","text":"Called the Read tool with the following input: {}","synthetic":true},
+          {"id":"p_real","type":"text","text":"看看这个截图"},
+          {"id":"p_file","type":"file","mime":"image/png","filename":"shot.png","url":"data:image/png;base64,AA=="}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        let parts = messages[0].parts
+        XCTAssertTrue(parts[0].isInjected)
+        XCTAssertFalse(parts[1].isInjected)
+        XCTAssertFalse(parts[2].isInjected)
+
+        let cache = TranscriptRowCache()
+        XCTAssertEqual(cache.matches(in: messages, query: "Read tool", revision: 1).count, 0)
+        XCTAssertEqual(cache.matches(in: messages, query: "截图", revision: 2).count, 1)
+    }
+
+    func testExportSkipsSyntheticParts() {
+        let session = Session(id: "s_syn", title: "Attachment", directory: "/tmp", time: nil, revert: nil)
+        let messages = [
+            MessageRecord(
+                info: MessageInfo(id: "msg_1", role: "user"),
+                parts: [
+                    Part(id: "p1", type: "text", text: "Called the Read tool with the following input: {}",
+                         synthetic: true),
+                    Part(id: "p2", type: "text", text: "real prompt"),
+                ]
+            ),
+        ]
+        let markdown = TranscriptExporter.markdown(session: session, messages: messages)
+        XCTAssertFalse(markdown.contains("Called the Read tool"))
+        XCTAssertTrue(markdown.contains("real prompt"))
+    }
+
+    func testExportRemovesMemoryRecallNotice() {
+        let session = Session(id: "s_recall", title: "Recall", directory: "/tmp", time: nil, revert: nil)
+        let messages = [
+            MessageRecord(
+                info: MessageInfo(id: "msg_1", role: "assistant"),
+                parts: [
+                    Part(
+                        id: "p1", type: "text",
+                        text: "💡 Recalled 2 memories: alpha(project), beta(project)\n\nThe actual answer."
+                    ),
+                ]
+            ),
+        ]
+        let markdown = TranscriptExporter.markdown(session: session, messages: messages)
+        XCTAssertFalse(markdown.contains("Recalled 2 memories"))
+        XCTAssertTrue(markdown.contains("The actual answer."))
+    }
+
+    func testToolOnlyAssistantMessageIsRenderable() throws {
+        let json = #"""
+        [{"info":{"id":"msg_tool","role":"assistant"},"parts":[
+          {"id":"p_start","type":"step-start"},
+          {"id":"p_tool","type":"tool","tool":"read","state":{"status":"completed"}},
+          {"id":"p_finish","type":"step-finish"}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        XCTAssertTrue(MessageBubble.shouldRender(in: messages[0]))
+    }
+
+    func testGroupedToolMemberWithoutOwnContentIsNotRenderable() throws {
+        let json = #"""
+        [{"info":{"id":"msg_tool","role":"assistant"},"parts":[
+          {"id":"p_start","type":"step-start"},
+          {"id":"p_tool","type":"tool","tool":"read","state":{"status":"completed"}},
+          {"id":"p_finish","type":"step-finish"}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        // This row's tool is drawn by the run's anchor; it must not leave a
+        // timestamp-only row behind.
+        XCTAssertFalse(
+            MessageBubble.shouldRender(
+                in: messages[0],
+                // ChatView passes the group only to its anchor row.
+                groupedTools: nil,
+                suppressesInlineTools: true
+            )
+        )
+    }
+
+    func testBookkeepingOnlyMessageIsNotRenderable() throws {
+        let json = #"""
+        [{"info":{"id":"msg_book","role":"user"},"parts":[
+          {"id":"p_compaction","type":"compaction","auto":true}
+        ]},
+        {"info":{"id":"msg_debug","role":"user"},"parts":[
+          {"id":"p_debug","type":"debug-state","state":"set","command":"/debug"}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        XCTAssertFalse(MessageBubble.shouldRender(in: messages[0]))
+        XCTAssertFalse(MessageBubble.shouldRender(in: messages[1]))
+    }
+
+    func testNoticeOnlyAssistantMessageIsNotRenderable() {
+        let message = MessageRecord(
+            info: MessageInfo(id: "msg_notice", role: "assistant"),
+            parts: [
+                Part(
+                    id: "p_notice", type: "text",
+                    text: "💡 Recalled 2 memories: alpha(project), beta(project)"
+                ),
+            ]
+        )
+        XCTAssertFalse(MessageBubble.shouldRender(in: message))
+    }
+
+    func testAttachmentOnlyUserMessageIsRenderable() {
+        let message = MessageRecord(
+            info: MessageInfo(id: "msg_file", role: "user"),
+            parts: [
+                Part(
+                    id: "p_file", type: "file", mime: "image/png",
+                    filename: "shot.png", url: "data:image/png;base64,AA=="
+                ),
+            ]
+        )
+        XCTAssertTrue(MessageBubble.shouldRender(in: message))
+    }
+
+    func testAttachmentWithoutFilenameIsStillRenderable() {
+        let message = MessageRecord(
+            info: MessageInfo(id: "msg_file_noname", role: "user"),
+            parts: [
+                Part(
+                    id: "p_file", type: "file", mime: "image/png",
+                    filename: nil, url: "data:image/png;base64,AA=="
+                ),
+            ]
+        )
+        XCTAssertTrue(MessageBubble.shouldRender(in: message))
+    }
+
+    func testUnknownPartWithoutTextIsNotRenderable() {
+        let message = MessageRecord(
+            info: MessageInfo(id: "msg_unknown", role: "assistant"),
+            parts: [Part(id: "p_unknown", type: "debug-state")]
+        )
+        XCTAssertFalse(MessageBubble.shouldRender(in: message))
+    }
+
     func testExportEscapesUserMarkdownAndHandlesBackticksInMetadata() throws {
         let session = Session(id: "s_escape", title: "A *draft* #title", directory: "/tmp/with`tick", time: nil, revert: nil)
         let messages = [
@@ -598,5 +746,43 @@ extension ModelTests {
         XCTAssertTrue(markdown.contains("# A \\*draft\\* \\#title"))
         XCTAssertTrue(markdown.contains("``with`tick``"))
         XCTAssertTrue(markdown.contains("Use \\`code\\` and \\*stars\\* \\<script\\>"))
+    }
+
+    func testCompactionPartBecomesTimelineMarkerInsteadOfEmptyBubble() throws {
+        let json = #"""
+        [{"info":{"id":"msg_c","role":"user"},"parts":[
+          {"id":"p_compaction","type":"compaction","auto":true}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        let rows = TranscriptRowCache().rows(for: messages, revision: 1)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertTrue(rows[0].isCompaction)
+        // The bare bookkeeping part carries no text; it must not be treated
+        // as an attachment-only user bubble either.
+        XCTAssertFalse(rows[0].message.parts.contains { $0.type == "file" })
+    }
+
+    func testDebugStatePartIsNotCompaction() throws {
+        let json = #"""
+        [{"info":{"id":"msg_d","role":"user"},"parts":[
+          {"id":"p_debug","type":"debug-state","state":"set","command":"/debug"}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        let rows = TranscriptRowCache().rows(for: messages, revision: 1)
+        XCTAssertFalse(rows[0].isCompaction)
+    }
+
+    func testEmptyReasoningPartDoesNotCreateThinkingGroup() throws {
+        let json = #"""
+        [{"info":{"id":"msg_a","role":"assistant"},"parts":[
+          {"id":"p_step","type":"step-start"},
+          {"id":"p_reason","type":"reasoning","text":""}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        let rows = TranscriptRowCache().rows(for: messages, revision: 1)
+        XCTAssertNil(rows[0].thinking)
     }
 }

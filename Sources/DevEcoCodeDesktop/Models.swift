@@ -500,9 +500,15 @@ struct Part: Identifiable, Codable {
     let mime: String?
     let filename: String?
     let url: String?
+    /// Server-injected context (attachment contents, reminders). It is sent
+    /// to the model but was never typed by the user, so the transcript must
+    /// not render it as their message.
+    let synthetic: Bool?
+    /// A part the model should ignore; also hidden from the transcript.
+    let ignored: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, type, text, tool, state, mime, filename, url
+        case id, type, text, tool, state, mime, filename, url, synthetic, ignored
     }
 
     init(from decoder: Decoder) throws {
@@ -515,10 +521,13 @@ struct Part: Identifiable, Codable {
         mime = try container.decodeIfPresent(String.self, forKey: .mime)
         filename = try container.decodeIfPresent(String.self, forKey: .filename)
         url = try container.decodeIfPresent(String.self, forKey: .url)
+        synthetic = try container.decodeIfPresent(Bool.self, forKey: .synthetic)
+        ignored = try container.decodeIfPresent(Bool.self, forKey: .ignored)
     }
 
     init(id: String? = nil, type: String, text: String? = nil, tool: String? = nil, state: ToolState? = nil,
-         mime: String? = nil, filename: String? = nil, url: String? = nil) {
+         mime: String? = nil, filename: String? = nil, url: String? = nil,
+         synthetic: Bool? = nil, ignored: Bool? = nil) {
         self.id = id ?? UUID().uuidString
         self.type = type
         self.text = text
@@ -527,7 +536,12 @@ struct Part: Identifiable, Codable {
         self.mime = mime
         self.filename = filename
         self.url = url
+        self.synthetic = synthetic
+        self.ignored = ignored
     }
+
+    /// Injected context rather than user- or assistant-authored content.
+    var isInjected: Bool { synthetic == true || ignored == true }
 }
 
 struct ToolTime: Codable {

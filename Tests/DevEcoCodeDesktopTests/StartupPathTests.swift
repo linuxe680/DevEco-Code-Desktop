@@ -66,14 +66,18 @@ final class StartupPathTests: XCTestCase {
         XCTAssertEqual(plan.logURL.lastPathComponent, "server.log")
         XCTAssertEqual(plan.logURL.deletingLastPathComponent().standardizedFileURL,
                        supportDirectory.standardizedFileURL)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: plan.logURL.path),
-                      "the log file must exist before the writer handle is opened")
-        var isDirectory: ObjCBool = false
-        XCTAssertTrue(FileManager.default.fileExists(
-            atPath: supportDirectory.appendingPathComponent("deveco-data").path,
-            isDirectory: &isDirectory
+        // Preparing a plan is side-effect free: the log and data directory are
+        // only created in launchServer, after the plan has passed the
+        // generation check. A cancelled plan must not truncate a newer run's
+        // log or leave directories behind.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plan.logURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: supportDirectory.appendingPathComponent("deveco-data").path
         ))
-        XCTAssertTrue(isDirectory.boolValue)
+        XCTAssertEqual(
+            plan.dataDirectory.standardizedFileURL,
+            supportDirectory.appendingPathComponent("deveco-data", isDirectory: true).standardizedFileURL
+        )
     }
 
     /// Re-planning (a stop/start or a project switch) must not fail just
