@@ -206,8 +206,14 @@ struct ChatView: View {
     }
 
     private func addPastedFiles(_ urls: [URL]) {
+        // Compare on a path-component boundary: a plain `hasPrefix` treats
+        // "/work/proj-secret/x" as inside "/work/proj" and lets files outside
+        // the workspace through.
+        let root = server.projectDirectory.standardizedFileURL.path
+        let rootPrefix = root.hasSuffix("/") ? root : root + "/"
         for url in urls {
-            if url.path.hasPrefix(server.projectDirectory.path) {
+            let path = url.standardizedFileURL.path
+            if path == root || path.hasPrefix(rootPrefix) {
                 store.addFileAttachment(url: url)
             } else {
                 store.errorMessage = String(

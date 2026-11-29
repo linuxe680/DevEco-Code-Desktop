@@ -114,10 +114,7 @@ final class ServerManager: ObservableObject {
             guard !restartInFlight else { return }
             restartInFlight = true
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.stopAndWait()
-                self.restartInFlight = false
-                self.start()
+                await self?.restartAfterStop()
             }
         }
     }
@@ -146,10 +143,7 @@ final class ServerManager: ObservableObject {
                 guard !restartInFlight else { return }
                 restartInFlight = true
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    await self.stopAndWait()
-                    self.restartInFlight = false
-                    self.start()
+                    await self?.restartAfterStop()
                 }
             } else {
                 return
@@ -183,6 +177,15 @@ final class ServerManager: ObservableObject {
             }.value
             guard generation == self.launchGeneration else { return }
             self.restartInFlight = false
+            // `openProject` returns early while `restartInFlight` is true, so a
+            // project switch made during this plan is never turned into a
+            // restart. The plan still points at the old project (its PWD and
+            // data dir), so launching it would run the wrong project while the
+            // UI shows the new one. Discard the plan and boot again.
+            if project != self.projectDirectory {
+                self.start()
+                return
+            }
             self.launchServer(generation: generation, plan: plan)
         }
     }
@@ -208,7 +211,14 @@ final class ServerManager: ObservableObject {
         let dataDirectory = support.appendingPathComponent("deveco-data", isDirectory: true)
         let logURL = support.appendingPathComponent("server.log")
         try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        // `createFile` leaves an existing file untouched, so the old run's
+        // tail would survive after the new output and `server.log` would grow
+        // without bound across launches. Truncate it explicitly.
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        if let logHandle = try? FileHandle(forWritingTo: logURL) {
+            try? logHandle.truncate(atOffset: 0)
+            try? logHandle.close()
+        }
 
         // deveco's launcher is a `#!/usr/bin/env node` script, so the child
         // needs Node.js on PATH even though GUI apps get a minimal PATH.
@@ -260,6 +270,10 @@ final class ServerManager: ObservableObject {
         // stdout/stderr 汇入同一个 Pipe，由本进程读取后写入日志文件并更新 logTail。
         let output = Pipe()
         outputPipe = output
+        // Take ownership of the read end before launching: if `launch` throws,
+        // `cleanUpIO()` must close both ends, otherwise every failed launch
+        // leaks one descriptor.
+        outputReader = output.fileHandleForReading
         logHandle = try? FileHandle(forWritingTo: logURL)
 
         let config = ProcessGroupLauncher.Configuration(
@@ -335,6 +349,19 @@ final class ServerManager: ObservableObject {
         Task.detached(priority: .utility) {
             launched.waitUntilExit(timeout: 3)
         }
+    }
+
+    /// Shared body of the project-switch / failed-boot retry sequences: stop
+    /// completely, then boot again — unless a teardown happened while we were
+    /// waiting. A user pressing Stop (or quitting) during the wait bumps
+    /// `launchGeneration` too, and reviving the server afterwards would
+    /// silently override that request.
+    private func restartAfterStop() async {
+        let generationBeforeStop = launchGeneration
+        await stopAndWait()
+        restartInFlight = false
+        guard launchGeneration == generationBeforeStop + 1 else { return }
+        start()
     }
 
     /// Stops the server and waits until its whole process group has exited.

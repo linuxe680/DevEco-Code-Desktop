@@ -1457,9 +1457,12 @@ final class SessionStore: ObservableObject {
         state.removeQueued(id: prompt.id)
         setQueue(state.queue, for: id)
         await performAbort(sessionID: id, clearQueue: false, flushAfter: false)
-        guard selectedSessionID == id, queue(for: id).contains(where: { $0.id == prompt.id }) == false else {
-            return
-        }
+        // Do not require the session to still be selected: the user may switch
+        // away during the awaited abort, and returning here would silently drop
+        // the prompt we already removed from the queue. Only skip when the
+        // prompt is back in the queue (an idle flush raced us), to avoid
+        // sending it twice.
+        guard !queue(for: id).contains(where: { $0.id == prompt.id }) else { return }
         if !performSend(prompt.prompt, sessionID: id) {
             enqueue(prompt, for: id, atFront: true)
         }
@@ -1842,6 +1845,11 @@ final class SessionStore: ObservableObject {
             let body = ["messageID": message.info.id]
             let updated: Session = try await api.post("session/\(id)/revert", body: try body.jsonData())
             upsert(updated)
+            // The user may have switched conversations while the revert was
+            // in flight; only prefill the composer if that session is still
+            // the visible one, otherwise the old message's text would land in
+            // an unrelated session's draft.
+            guard id == selectedSessionID else { return }
             await loadMessages()
             Task { await loadDiff() }
             Task { await loadTodos() }
