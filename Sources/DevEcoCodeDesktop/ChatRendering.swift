@@ -22,7 +22,7 @@ struct LinkText: View {
     var searchQuery: String = ""
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
 
     var body: some View {
         let links = ChatLinkDetector.URLs(in: text)

@@ -290,7 +290,7 @@ private final class ChatTextView: NSTextView {
     var onDragHover: ((Bool) -> Void)?
     var onEscape: (() -> Void)?
     var onContentHeight: ((CGFloat) -> Void)?
-        var placeholder = ""
+    var placeholder = ""
     var enterSends = true
     var lastFocusTrigger = -1
     /// Set while a send is in flight. Enter during this window would

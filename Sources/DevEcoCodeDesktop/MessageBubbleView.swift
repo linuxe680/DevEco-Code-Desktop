@@ -16,7 +16,7 @@ struct MessageBubble: View {
     var isLastMessage: Bool = false
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
 
     @State private var hovered = false
     @State private var actionBarHovered = false
@@ -487,7 +487,7 @@ private struct StreamingTextView: View {
     let searchQuery: String
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
     @StateObject private var reveal = StreamingReveal()
 
     /// True while the server is actually appending to the transcript. The
@@ -668,7 +668,7 @@ private struct PartView: View {
     var searchQuery: String = ""
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
 
     var body: some View {
         switch part.type {
@@ -709,7 +709,7 @@ private struct ThinkingPanel: View {
     let text: String
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
     @State private var expanded: Bool
 
     init(text: String) {
@@ -739,7 +739,7 @@ private struct ToolRunPanel: View {
     let parts: [Part]
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
     @State private var expanded = false
 
     private var isRunning: Bool {

@@ -92,11 +92,6 @@ enum MCPStatus: Decodable, Equatable {
     }
 }
 
-struct MCPConfig: Encodable {
-    let name: String
-    let config: JSONValue
-}
-
 struct VcsStatus: Decodable, Identifiable, Equatable {
     let file: String
     let additions: Double
@@ -133,31 +128,8 @@ struct FileListResponse: Decodable {
     let data: [FileSystemEntry]
 }
 
-struct ReferenceInfo: Decodable, Identifiable, Equatable {
-    let name: String
-    let path: String
-    let description: String?
-    let hidden: Bool?
-    let source: JSONValue?
-
-    var id: String { path }
-}
-
-struct ReferenceListResponse: Decodable {
-    let data: [ReferenceInfo]
-}
-
 struct ExperimentalCapabilities: Decodable, Equatable {
     let backgroundSubagents: Bool?
-}
-
-struct MCPAddRequest: Encodable {
-    let name: String
-    let config: JSONValue
-}
-
-struct SessionShare: Decodable, Equatable {
-    let url: String?
 }
 
 struct SessionShareInfo: Codable, Equatable {

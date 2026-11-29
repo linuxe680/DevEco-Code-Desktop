@@ -245,10 +245,6 @@ final class ProviderStore: ObservableObject {
         rebuildModelLookup()
     }
 
-    func modelChoices(for providerID: String) -> [ModelEntry] {
-        providers.first { $0.id == providerID }?.models ?? []
-    }
-
     func providerFromCatalog(_ item: CatalogProvider) -> ProviderEntry? {
         let object: [String: JSONValue] = [
             "name": .string(item.displayName),

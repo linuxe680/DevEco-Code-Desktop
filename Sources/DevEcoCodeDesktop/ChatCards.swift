@@ -426,7 +426,7 @@ struct TaskTraceCard: View {
     /// container, so this variant must not add another border/background.
     var embedded = false
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
     @State private var expanded = false
 
     private var trace: ToolTrace { ToolTrace.parse(part.text ?? "") }
@@ -517,7 +517,7 @@ struct ToolCardView: View {
     @EnvironmentObject var store: SessionStore
     @EnvironmentObject var server: ServerManager
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
 
     /// nil = follow the default policy (running tools expand, finished ones
     /// collapse); after the user toggles, their choice wins.
@@ -586,10 +586,7 @@ struct ToolCardView: View {
     }
 
     private func openToolPath(_ path: String) {
-        let candidate = URL(fileURLWithPath: path)
-        let resolved = candidate.path.hasPrefix("/")
-            ? candidate
-            : server.projectDirectory.appendingPathComponent(path)
+        let resolved = resolveProjectPath(path, projectDirectory: server.projectDirectory)
         guard FileManager.default.fileExists(atPath: resolved.path) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([resolved])
     }
@@ -1057,7 +1054,7 @@ struct QuestionBanner: View {
     private let contentMaxWidth: CGFloat = 760
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
 
     private var isComplete: Bool {
         request.questions.indices.allSatisfy { idx in

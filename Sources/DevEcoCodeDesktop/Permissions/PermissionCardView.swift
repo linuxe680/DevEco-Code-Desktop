@@ -69,7 +69,7 @@ struct PermissionCardView: View {
     var pendingCount: Int = 1
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
 
     private var details: PermissionPresentation.Details {
         PermissionPresentation.details(

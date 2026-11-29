@@ -217,10 +217,10 @@ struct WorkPanelReviewView: View {
                                 withAnimation(.easeInOut(duration: 0.15)) { toggle(diff.id) }
                             }
                                     .onOpenFile {
-                                        let candidate = URL(fileURLWithPath: diff.file)
-                                        let resolved = candidate.path.hasPrefix("/")
-                                            ? candidate
-                                            : server.projectDirectory.appendingPathComponent(diff.file)
+                                        let resolved = resolveProjectPath(
+                                            diff.file,
+                                            projectDirectory: server.projectDirectory
+                                        )
                                         guard FileManager.default.fileExists(atPath: resolved.path) else { return }
                                         NSWorkspace.shared.activateFileViewerSelecting([resolved])
                                     }
@@ -304,8 +304,13 @@ private struct WorkPanelFilesView: View {
                             Spacer()
                             if !entry.isDirectory {
                                 Button {
-                                    let resolved = URL(fileURLWithPath: resolvedProjectPath)
-                                        .appendingPathComponent(entry.path)
+                                    // `appendingPathComponent` on an absolute
+                                    // entry path would nest it under the
+                                    // project folder; resolve handles both.
+                                    let resolved = resolveProjectPath(
+                                        entry.path,
+                                        projectDirectory: URL(fileURLWithPath: resolvedProjectPath)
+                                    )
                                     guard FileManager.default.fileExists(atPath: resolved.path) else { return }
                                     NSWorkspace.shared.activateFileViewerSelecting([resolved])
                                 } label: {
@@ -358,6 +363,15 @@ private struct WorkPanelFilesView: View {
             }
         }
         .task { await load() }
+        // The view survives a session switch (same tab, same identity), so
+        // without this the browser kept showing the previous project's
+        // folder and preview while the new session's path was in effect.
+        .onChange(of: store.selectedSessionID) { _ in
+            path = ""
+            entries = []
+            preview = nil
+            Task { await load() }
+        }
     }
 
     private func load() async {
@@ -400,7 +414,10 @@ private struct WorkPanelFilesView: View {
                 store.setToolError(NSLocalizedString("Project folder is unavailable.", comment: ""))
                 return
             }
-            let resolved = URL(fileURLWithPath: directory).appendingPathComponent(filePath).path
+            let resolved = resolveProjectPath(
+                filePath,
+                projectDirectory: URL(fileURLWithPath: directory)
+            ).path
             if let attributes = try? FileManager.default.attributesOfItem(atPath: resolved),
                let size = attributes[.size] as? NSNumber, size.intValue > 256 * 1024 {
                 preview = String(
@@ -409,8 +426,11 @@ private struct WorkPanelFilesView: View {
                 )
                 return
             }
+            // `APIClient` builds the URL with `appendingPathComponent`, which
+            // already percent-encodes. Pre-encoding here produced `%2520` for
+            // any path with a space, so the read 404'd on ordinary filenames.
             let data = try await api.getRaw(
-                "api/fs/read/\(filePath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? filePath)",
+                "api/fs/read/\(filePath)",
                 query: APIClient.locationQuery(directory: directory, workspace: nil)
             )
             preview = String(data: data, encoding: .utf8)
@@ -496,6 +516,13 @@ private struct WorkPanelVCSView: View {
             }
         }
         .task { await store.loadVCS() }
+        // A patch selected for the previous session would keep its Apply
+        // button aimed at a diff the new session never produced.
+        .onChange(of: store.selectedSessionID) { _ in
+            selectedPatch = nil
+            confirmingApply = false
+            Task { await store.loadVCS() }
+        }
     }
 }
 
@@ -538,6 +565,9 @@ private struct WorkPanelChildrenView: View {
             }
         }
         .task { await store.loadChildSessions() }
+        .onChange(of: store.selectedSessionID) { _ in
+            Task { await store.loadChildSessions() }
+        }
     }
 }
 
@@ -603,12 +633,16 @@ struct WorkPanelContextView: View {
     }
 
     private struct ResourceItem: Identifiable {
-        let id = UUID()
         let title: String
         let detail: String
         let symbol: String
         let isImage: Bool
         let urlString: String?
+        /// `resourceItems` is rebuilt on every render, so a `UUID()` id would
+        /// hand SwiftUI a brand-new identity each time and force it to tear
+        /// down and rebuild all eight rows. The source string is stable and
+        /// already deduplicated by `resourceItems`.
+        var id: String { urlString ?? detail }
     }
 
     private var resourceItems: [ResourceItem] {
@@ -645,6 +679,9 @@ struct WorkPanelContextView: View {
     }
 
     var body: some View {
+        // Computed once per render: `resourceItems` walks every message part,
+        // and the body reads it three times (empty check, rows, "+n more").
+        let resources = resourceItems
         VStack(alignment: .leading, spacing: 14) {
             Text(NSLocalizedString("Context", comment: ""))
                 .font(.headline)
@@ -676,12 +713,12 @@ struct WorkPanelContextView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 sectionLabel(NSLocalizedString("Resources", comment: "work panel resource tab"))
-                if resourceItems.isEmpty {
+                if resources.isEmpty {
                     Text(NSLocalizedString("No files or images in this session.", comment: ""))
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
                 } else {
-                    ForEach(resourceItems.prefix(8)) { item in
+                    ForEach(resources.prefix(8)) { item in
                         Button { openResource(item) } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: item.symbol)
@@ -708,8 +745,8 @@ struct WorkPanelContextView: View {
                         .buttonStyle(.plain)
                         .help(NSLocalizedString("Open in project", comment: ""))
                     }
-                    if resourceItems.count > 8 {
-                        Text(String(format: NSLocalizedString("+%lld more", comment: ""), resourceItems.count - 8))
+                    if resources.count > 8 {
+                        Text(String(format: NSLocalizedString("+%lld more", comment: ""), resources.count - 8))
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
                     }
@@ -815,7 +852,7 @@ struct WorkPanelContextView: View {
             }
             return
         }
-        let resolved = url.path.hasPrefix("/") ? url : server.projectDirectory.appendingPathComponent(value)
+        let resolved = resolveProjectPath(url.path, projectDirectory: server.projectDirectory)
         guard FileManager.default.fileExists(atPath: resolved.path) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([resolved])
     }

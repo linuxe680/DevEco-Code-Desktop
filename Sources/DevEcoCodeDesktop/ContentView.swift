@@ -412,8 +412,8 @@ private struct SetupCard: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 step(1, NSLocalizedString("Install it globally, e.g. npm i -g @deveco/deveco-code@stable", comment: ""))
-                step(2, "Or point the app at an existing binary below")
-                step(3, "Then pick a project folder and start chatting")
+                step(2, NSLocalizedString("Or point the app at an existing binary below", comment: ""))
+                step(3, NSLocalizedString("Then pick a project folder and start chatting", comment: ""))
             }
 
             HStack {

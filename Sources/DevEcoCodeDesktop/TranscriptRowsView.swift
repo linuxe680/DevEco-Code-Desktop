@@ -235,7 +235,7 @@ struct TimelineDivider: View {
     var symbol: String? = nil
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
 
     var body: some View {
         HStack(spacing: 8) {

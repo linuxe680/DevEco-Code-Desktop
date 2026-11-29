@@ -16,8 +16,8 @@ struct IconTooltip: ViewModifier {
                     Text(text)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.primary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -215,7 +215,7 @@ struct TranscriptToolbarActions: View {
     @EnvironmentObject private var store: SessionStore
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
     @State private var copiedTranscript = false
 
     private func adjustChatFont(by delta: Double) {

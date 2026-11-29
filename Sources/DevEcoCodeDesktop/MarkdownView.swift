@@ -306,7 +306,7 @@ private struct MarkdownProseView: View {
     var highlightQuery: String = ""
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
 
     private var bodySize: CGFloat {
         ChatTypography.body(chatFontSize)
@@ -451,7 +451,7 @@ private struct CodeBlockView: View {
     let code: String
 
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
 
     @State private var copied = false
     @State private var copyResetTask: Task<Void, Never>?

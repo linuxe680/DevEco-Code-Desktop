@@ -20,7 +20,7 @@ struct ChatView: View {
     @AppStorage(AppSettings.Keys.sendOnEnter)
     private var sendOnEnter = true
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
 
     /// False once the user scrolls away from the tail; pauses stream follow
     /// and reveals the "Back to latest" pill.
@@ -123,7 +123,10 @@ struct ChatView: View {
             store.bumpDraftToken()
         }
         mentionResults = []
-        let fileURL = server.projectDirectory.appendingPathComponent(entry.path)
+        // `fs/find` can report either a project-relative or an absolute path;
+        // `appendingPathComponent` would nest an absolute one under the
+        // project folder and attach a file that does not exist.
+        let fileURL = resolveProjectPath(entry.path, projectDirectory: server.projectDirectory)
         store.addFileAttachment(url: fileURL)
         focusTrigger += 1
     }
@@ -1618,9 +1621,20 @@ struct ChatView: View {
         }
         .onChange(of: store.selectedSessionID) { _ in
             isNearBottom = true
-                    transcriptScrollProgress = 1
+            transcriptScrollProgress = 1
             searchQuery = ""
+            searchMatchIndex = 0
             showSearch = false
+            // A picker left open on the previous session would filter the new
+            // session's models with the old query.
+            showModelPicker = false
+            modelQuery = ""
+            modelSection = "all"
+            mentionResults = []
+            mentionIndex = 0
+            mentionDebounce?.cancel()
+            historyIndex = nil
+            draftBeforeHistory = ""
             focusTrigger += 1
         }
         .onChange(of: showSearch) { isOpen in

@@ -10,8 +10,6 @@
 "Save" = "保存";
 "Delete" = "删除";
 "Done" = "完成";
-"Send" = "发送";
-"Stop" = "停止";
 "Retry" = "重试";
 "Restore" = "恢复";
 "Dismiss" = "关闭";
@@ -27,7 +25,7 @@
 "Start Server" = "启动服务";
 "Stop Server" = "停止服务";
 "Settings (⌘,)" = "设置（⌘,）";
-"Failed" = "启动失败";
+"Failed" = "失败";
 "Stopped" = "已停止";
 "The generation was stopped." = "本次生成已停止。";
 "Connected" = "已连接";
@@ -47,9 +45,6 @@
 /* 会话侧栏 */
 "Search sessions" = "搜索会话";
 "New session (⌘N)" = "新建会话（⌘N）";
-"Today" = "今天";
-"Yesterday" = "昨天";
-"Earlier" = "更早";
 "Archived" = "已归档";
 "Results" = "结果";
 "No sessions match “%@”" = "没有匹配“%@”的会话";
@@ -66,16 +61,11 @@
 "Delete “%@”? The conversation will be removed from the server." = "删除“%@”？对话将从服务器移除。";
 
 /* 快速切换 */
-"Switch to session…" = "切换到会话…";
-"No matching sessions" = "没有匹配的会话";
 
 /* 聊天区 */
 "Server default" = "服务端默认";
-"Diff" = "变更";
 "Compact" = "压缩";
 "Compacting…" = "压缩中…";
-"Generating…" = "生成中…";
-"Retrying · %@" = "重试中 · %@";
 "Network error — retrying…" = "网络错误，正在重试…";
 "You" = "我";
 "Thinking" = "思考过程";
@@ -91,9 +81,6 @@
 "Permission required" = "需要权限";
 "Allow once" = "允许一次";
 "Always allow" = "始终允许";
-"Reject" = "拒绝";
-"Agent question" = "Agent 提问";
-"%d agent questions" = "%d 个提问";
 "Skip" = "跳过";
 "Ready to send" = "已选择，可以发送";
 "Select an option to continue" = "请选择一个选项后发送";
@@ -101,7 +88,6 @@
 "Custom answer…" = "自定义回答…";
 
 /* Diff 面板 / 代码块 / 附件 */
-"Changes" = "变更";
 "Files: %lld" = "文件数：%lld";
 "Loading diff…" = "正在加载变更…";
 "No file changes in this session." = "本次会话没有文件改动。";
@@ -141,16 +127,12 @@
 "Current session data will be replaced and the server restarted. This cannot be undone." = "当前会话数据将被替换，服务将重启。此操作不可撤销。";
 "Backed up to %@." = "已备份到 %@。";
 "Restored from %@." = "已从 %@ 恢复。";
-"Backup failed: %@." = "备份失败：%@。";
-"Restore failed: %@." = "恢复失败：%@。";
 
 /* 设置：聊天 */
 "Chat" = "聊天";
 "Enter sends message (Shift+Enter inserts newline)" = "回车发送消息（Shift+回车换行）";
 "Follow streaming output while generating" = "生成时跟随滚动输出";
 "Expand Thinking sections by default" = "默认展开思考过程";
-"Message font size" = "消息字号";
-"%lld pt" = "%lld pt";
 "Default model for new sessions" = "新会话默认模型";
 "Preselected in the chat header. The server-configured default (Models & Providers) is used when left unset." = "在聊天区头部预选。留空则使用服务端配置的默认模型（模型与供应商）。";
 
@@ -180,7 +162,6 @@
 "Model ID" = "模型 ID";
 "New model ID" = "新模型 ID";
 "Models" = "模型";
-"%lld models" = "%lld 个模型";
 
 /* @文件引用 / 搜索 */
 "Type to search files…" = "输入以搜索文件…";
@@ -200,7 +181,6 @@
 "Usage" = "用量";
 "Open in project" = "在项目中打开";
 "Conversation overview" = "对话位置";
-"Jump to message" = "跳转到消息";
 "Resources" = "资源";
 "Attachment" = "附件";
 "No files or images in this session." = "本会话没有文件或图片。";
@@ -215,9 +195,7 @@
 "Hidden" = "隐藏";
 "No system prompt reported." = "未提供系统提示词。";
 "No MCP servers configured." = "未配置 MCP 服务。";
-"Connected" = "已连接";
 "Disabled" = "已禁用";
-"Failed" = "失败";
 "Needs authentication" = "需要认证";
 "Needs client registration" = "需要客户端注册";
 "Connect" = "连接";
@@ -237,7 +215,6 @@
 "Changed files: %lld" = "变更文件：%lld";
 "Apply Patch" = "应用补丁";
 "Apply this patch to the working tree?" = "将此补丁应用到工作区？";
-"Apply" = "应用";
 "Child sessions" = "子会话";
 "No child sessions." = "暂无子会话。";
 "Summarize conversation" = "总结会话";
@@ -250,11 +227,8 @@
 "Project folder is unavailable." = "项目目录不可用。";
 "No working tree changes." = "工作区没有变更。";
 "File is too large to preview (%lld bytes)." = "文件过大，无法预览（%lld 字节）。";
-"Add Provider" = "添加供应商";
-"No sessions match “%@”" = "没有匹配的会话“%@”";
 "• %lld" = "• %lld";
 "No models match “%@”" = "没有匹配的模型“%@”";
-"No messages match “%@”" = "没有匹配的消息“%@”";
 "Bundle ID" = "包标识";
 "Install path" = "安装路径";
 "Build time" = "构建时间";
@@ -300,9 +274,6 @@
 "No output for over a minute — press Esc to stop." = "已超过一分钟没有输出 — 按 Esc 可停止。";
 
 /* 审批模式 */
-"Ask every time" = "每次询问";
-"Allow edits" = "放行编辑";
-"Allow everything" = "全部放行";
 
 /* 工具卡片 / 内联错误 */
 "Something went wrong" = "出了点问题";
@@ -320,7 +291,6 @@
 "Consent failed — run `deveco auth consent --accept` in a terminal." = "确认失败 — 请在终端手动执行 `deveco auth consent --accept`。";
 
 /* 成熟度打磨（队列 / 通知 / 更新） */
-"Queued" = "已排队";
 "Remove queued prompt" = "移除排队的消息";
 "A new deveco version is available." = "deveco 有新版本可用。";
 "Notify when a generation completes" = "生成完成时通知我";
@@ -334,13 +304,11 @@
 "Retrying" = "重试中";
 "Generating" = "生成中";
 "New activity" = "有新活动";
-"%@ elapsed" = "耗时 %@";
 "Smaller text" = "减小字号";
 "Larger text" = "增大字号";
 "Chat text size" = "聊天字号";
 "Preview" = "预览";
 "Readable replies, clear code blocks, and comfortable tool output." = "清晰易读的回复、代码块与工具输出。";
-"Default effort" = "默认强度";
 "Send message" = "发送消息";
 "Stop generating" = "停止生成";
 "Write a message…" = "输入消息…";
@@ -393,8 +361,6 @@
 /* 会话滚动与消息操作 */
 "Back to latest" = "回到最新";
 "Copy message" = "复制消息";
-"复制回答" = "复制回答";
-"复制 Markdown" = "复制 Markdown";
 
 /* 活动条与 Diff 面板 */
 "Working…" = "正在工作…";
@@ -456,12 +422,10 @@
 "Unpin" = "取消置顶";
 "Search models…" = "搜索模型…";
 "Recent" = "最近使用";
-"All models" = "全部模型";
 "Queued attachments" = "排队消息附件";
 
 "New session" = "新建会话";
 "Search in conversation (⌘F)" = "在会话中搜索（⌘F）";
-"%lld sessions · %lld messages" = "%1$lld 个会话 · %2$lld 条消息";
 
 /* 二次审计补齐 */
 "Context" = "上下文";
@@ -472,19 +436,14 @@
 "Saved permission rules" = "已保存的权限规则";
 "Server log" = "服务日志";
 "View Log…" = "查看日志…";
-"(%lld pending)" = "（%lld 条排队）";
 "%lld messages" = "%lld 条消息";
 "Version %@ (%@)" = "版本 %@ (%@)";
-"No models match “%@”" = "没有匹配“%@”的模型";
 "deveco runs on Node.js. Leave empty to auto-detect; the detected folder is added to the server's PATH." = "deveco 运行在 Node.js 上。留空将自动探测，探测到的目录会加入服务的 PATH。";
 "These were granted with “Always allow” on permission cards. Tools matching them run without asking — revoke any you no longer trust." = "这些规则来自权限卡片上的“始终允许”。匹配的工具将不再询问直接执行——不再信任的请随时移除。";
 "A native macOS client for the local deveco CLI — sessions, streaming, approvals, diffs, and model management." = "本地 deveco CLI 的原生 macOS 客户端——会话、流式输出、权限审批、差异查看与模型管理。";
 "Protocol and UX reference: opencode (MIT) and OpenAI Codex (Apache-2.0). Design learned from their public sources; all code here is original Swift." = "协议与交互参考：opencode（MIT）与 OpenAI Codex（Apache-2.0）。设计借鉴其公开资料，全部代码为原创 Swift 实现。";
-"%lldk ctx" = "%lldk 上下文";
-"%lld tokens" = "%lld tokens";
 "Language" = "界面语言";
 "Takes effect after relaunch." = "更改将在重启应用后生效。";
-"Generated %@ tokens" = "生成 %@ token";
 "Output %@" = "输出 %@";
 "Input %@" = "本次输入 %@";
 "Cached %@" = "缓存 %@";
@@ -492,9 +451,7 @@
 "Exported" = "导出于";
 
 /* 多窗口 */
-"Open Session in New Window" = "在新窗口打开会话";
 
-"外观" = "外观";
 "Follow system" = "跟随系统";
 "Light" = "浅色";
 "Dark" = "深色";
@@ -563,7 +520,6 @@
 "(no output yet)" = "（暂无输出）";
 
 /* 批量清理 */
-"Keep running" = "保持运行";
 
 /* 实测补漏 */
 "untitled session" = "未命名会话";
@@ -581,7 +537,6 @@
 "the agent asks the user" = "智能体正在等待用户回答";
 
 /* 实测补漏 */
-"here is what\n/// this is and what you should do" = "这是说明\n/// 这是用途和操作方法";
 
 /* 实测补漏 */
 "message aborted" = "消息已中止";
@@ -643,7 +598,6 @@
 /* 工作台补漏 */
 "Review" = "审查变更";
 "Review File Changes" = "查看文件变更";
-"Tokens" = "令牌";
 "Close Work Panel" = "关闭工作面板";
 "Commands" = "命令";
 "Projects" = "项目";
@@ -676,7 +630,6 @@
 "Cached input" = "缓存输入";
 "Full request context of the latest turn, including history and tool output — not the size of your message." = "最近一轮请求的完整上下文，包含历史记录与工具输出——不是你这条消息的长度。";
 "Context is %d%% full — compact the conversation to keep replies reliable." = "上下文已用 %d%%，压缩会话可保持回复稳定。";
-"Could not change login item." = "无法更改登录项。";
 "No project" = "无项目";
 
 /* 输入框访问模式 */
@@ -691,7 +644,6 @@
 "Show details" = "显示详情";
 "Copy details" = "复制详情";
 "The selected model is no longer available on the server." = "所选模型已不在服务端可用。";
-"Context window usage — click for details" = "上下文窗口用量 — 点击查看详细信息";
 "Free space" = "可用空间";
 "Context window usage — click for breakdown" = "上下文窗口用量 — 点击查看详情";
 "Update CLI" = "更新 CLI";
@@ -712,12 +664,9 @@
 "Could not reach the deveco server. Check the connection and retry." = "无法连接 deveco 服务，请检查连接后重试。";
 "Expired" = "已失效";
 "The server restarted before this question was answered. Send a new prompt to ask again." = "服务在此提问得到回答前重启了。请重新发送消息再问一次。";
-"Working…" = "工作中…";
 "Thinking…" = "思考中…";
 "Today %@" = "今天 %@";
 "Yesterday %@" = "昨天 %@";
-"Choose a Model" = "选择模型";
 "Choose model for this session" = "选择本会话使用的模型";
 "Image" = "图片";
 "Click to open" = "点击打开";
-"Usage" = "用量";

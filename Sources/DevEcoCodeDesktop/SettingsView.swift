@@ -883,7 +883,7 @@ private struct ChatSettingsPane: View {
     @AppStorage(AppSettings.Keys.sendOnEnter)
     private var sendOnEnter = true
     @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 15.0
+    private var chatFontSize = 14.0
     @AppStorage(AppSettings.Keys.autoScroll)
     private var autoScroll = true
     @AppStorage(AppSettings.Keys.expandThinking)

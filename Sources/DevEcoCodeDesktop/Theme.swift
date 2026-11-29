@@ -31,8 +31,6 @@ enum Theme {
     static let hairline = Color.secondary.opacity(0.12)
     // Use a neutral, low-saturation bubble; Codex keeps the transcript calm.
     static let userBubble = adaptive(light: 0xF2F2F2, dark: 0x232323)
-    static let userBubbleStroke = Color.primary.opacity(0.08)
-    static let assistantBubble = Color(nsColor: .controlBackgroundColor)
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         let lightColor = NSColor(srgbRed: CGFloat((light >> 16) & 0xFF) / 255,
