@@ -57,6 +57,10 @@ final class ProviderStore: ObservableObject {
     /// a concurrent refresh cannot make a successful PATCH look like a
     /// failure, while a response from the previous server is still dropped.
     private var connectionGeneration = 0
+    /// Generation of the first load issued for this connection. Mutations
+    /// invalidate only loads that started before the mutation; the refresh
+    /// they issue themselves must be allowed to repaint the new server state.
+    private var loadGenerationAtLastConnect = 0
 
     private func rebuildModelLookup() {
         fuzzyNameCache.removeAll()
@@ -206,6 +210,7 @@ final class ProviderStore: ObservableObject {
         api = APIClient(baseURL: baseURL)
         connectionGeneration &+= 1
         loadGeneration &+= 1
+        loadGenerationAtLastConnect = loadGeneration
         loadTask = Task { [weak self] in
             await self?.load()
             self?.loadTask = nil
@@ -216,6 +221,7 @@ final class ProviderStore: ObservableObject {
         api = nil
         connectionGeneration &+= 1
         loadGeneration &+= 1
+        loadGenerationAtLastConnect = loadGeneration
         loadTask?.cancel()
         loadTask = nil
         providers = []
@@ -264,6 +270,12 @@ final class ProviderStore: ObservableObject {
         rebuildModelLookup()
     }
 
+    /// Whether a load that began before the latest mutation is still allowed
+    /// to publish. Used by tests to pin stale-refresh behavior.
+    func isStaleLoadForTesting(_ generation: Int) -> Bool {
+        generation < loadGenerationAtLastConnect || generation < loadGeneration
+    }
+
     func providerFromCatalog(_ item: CatalogProvider) -> ProviderEntry? {
         let object: [String: JSONValue] = [
             "name": .string(item.displayName),
@@ -277,6 +289,9 @@ final class ProviderStore: ObservableObject {
     func save(_ provider: ProviderEntry) async -> Bool {
         guard let api else { return false }
         let generation = connectionGeneration
+        // A load already in flight read the pre-save config. Invalidate it so
+        // it cannot repaint stale providers after the PATCH succeeds.
+        loadGeneration &+= 1
         isSaving = true
         defer { isSaving = false }
         var providerObjects = rawConfig["provider"]?.objectValue ?? [:]
@@ -335,6 +350,7 @@ final class ProviderStore: ObservableObject {
     func delete(_ provider: ProviderEntry) async {
         guard let api else { return }
         let generation = connectionGeneration
+        loadGeneration &+= 1
         var providerObjects = rawConfig["provider"]?.objectValue ?? [:]
         providerObjects.removeValue(forKey: provider.id)
         var body: [String: JSONValue] = ["provider": JSONValue.object(providerObjects)]
@@ -364,6 +380,7 @@ final class ProviderStore: ObservableObject {
     func setDefaultModel(_ model: String) async {
         guard let api else { return }
         let generation = connectionGeneration
+        loadGeneration &+= 1
         do {
             let body = ["model": JSONValue.string(model)]
             let _: JSONValue = try await api.patch("config", body: body.jsonData())

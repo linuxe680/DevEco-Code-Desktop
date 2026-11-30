@@ -120,20 +120,30 @@ final class SessionStore: ObservableObject {
     @Published var isLoadingDiff = false
     /// Compaction is a per-session operation: switching conversations while
     /// one is still running must not clear the other's in-progress state.
+    /// `isCompacting` is published explicitly alongside the set: a computed
+    /// view over a private @Published set emits no notification of its own,
+    /// so SwiftUI would not update the button label/disabled state.
     @Published private var compactingSessionIDs: Set<String> = []
-    var isCompacting: Bool {
-        get {
-            guard let id = selectedSessionID else { return false }
-            return compactingSessionIDs.contains(id)
-        }
-        set {
+    @Published var isCompacting: Bool = false {
+        didSet {
+            // Keep the per-session source of truth in sync when callers set
+            // the published flag directly (tests and legacy UI bindings).
             guard let id = selectedSessionID else { return }
-            if newValue {
+            if isCompacting {
                 compactingSessionIDs.insert(id)
             } else {
                 compactingSessionIDs.remove(id)
             }
         }
+    }
+
+    private func syncIsCompacting() {
+        guard let id = selectedSessionID else {
+            if isCompacting { isCompacting = false }
+            return
+        }
+        let value = compactingSessionIDs.contains(id)
+        if isCompacting != value { isCompacting = value }
     }
     /// Pending "agent asks the user" requests, from question.asked events.
     @Published var pendingQuestions: [UserQuestionRequest] = [] {
@@ -142,6 +152,31 @@ final class SessionStore: ObservableObject {
     /// In-progress answers keyed by request id. Views are reused by SwiftUI;
     /// without this a second ask inherits the first ask's selections.
     private var questionDrafts: [String: QuestionDraft] = [:]
+
+    func setCompactingForTesting(_ value: Bool, for sessionID: String) {
+        updateCompacting(value, for: sessionID)
+    }
+
+    private func updateCompacting(_ value: Bool, for sessionID: String) {
+        if value {
+            compactingSessionIDs.insert(sessionID)
+        } else {
+            compactingSessionIDs.remove(sessionID)
+        }
+        syncIsCompacting()
+    }
+
+    func isCompacting(for sessionID: String) -> Bool {
+        compactingSessionIDs.contains(sessionID)
+    }
+
+    /// SwiftUI observes @Published properties, not computed mirrors of them.
+    /// Keep the per-session set as the source of truth and publish the value
+    /// for whichever session is visible whenever it changes.
+    func setCompacting(_ value: Bool) {
+        guard let id = selectedSessionID else { return }
+        updateCompacting(value, for: id)
+    }
 
     func questionDraft(for id: String) -> QuestionDraft {
         questionDrafts[id] ?? QuestionDraft()
@@ -230,6 +265,64 @@ final class SessionStore: ObservableObject {
         if sessionID == selectedSessionID {
             lastStreamActivity = date
         }
+    }
+
+    /// Test-only: seed run state without starting a real server request.
+    func markActiveForTesting(_ sessionID: String, aborting: Bool = false) {
+        activeSessionIDs.insert(sessionID)
+        if aborting {
+            abortingSessionIDs.insert(sessionID)
+        } else {
+            abortingSessionIDs.remove(sessionID)
+        }
+    }
+
+    func isAbortingForTesting(_ sessionID: String) -> Bool {
+        abortingSessionIDs.contains(sessionID)
+    }
+
+    /// Test-only: stand in for an abort POST that has not returned yet.
+    func markAbortRequestPendingForTesting(_ sessionID: String) {
+        pendingAbortRequests.insert(sessionID)
+        abortingSessionIDs.insert(sessionID)
+    }
+
+    /// Test-only: mirror the abort request's final cleanup in performAbort.
+    func completeAbortForTesting(_ sessionID: String) {
+        pendingAbortRequests.remove(sessionID)
+        finishRun(sessionID)
+        abortingSessionIDs.remove(sessionID)
+    }
+
+    /// Test-only hook for the fallback poll's per-session stall decision.
+    /// Mirrors the check in `startFallbackPolling` without a 6s timer or a
+    /// real snapshot request.
+    func isFallbackStalledForTesting(_ sessionID: String) -> Bool {
+        isFallbackStalled(sessionID)
+    }
+
+    private func isFallbackStalled(_ sessionID: String) -> Bool {
+        let activity = lastStreamActivityBySession[sessionID] ?? lastStreamActivity
+        return Date().timeIntervalSince(activity) > Self.streamStallThreshold
+    }
+
+    /// Test-only: seed a visible snapshot with `time.completed` so the
+    /// fallback self-heal can be asserted without a server.
+    func setCompletedSnapshotForTesting(_ sessionID: String) throws {
+        let json = #"{"info":{"id":"m_done","role":"assistant","time":{"created":1,"completed":2}},"parts":[{"id":"p_done","messageID":"m_done","type":"text","text":"done"}]}"#
+        let record = try JSONDecoder.deveco.decode(MessageRecord.self, from: Data(json.utf8))
+        cacheMessages([record], for: sessionID)
+    }
+
+    /// Test-only version of the fallback self-heal; the real poll calls the
+    /// same method after a stalled tick.
+    func reconcileCompletedRunForTesting(_ sessionID: String) {
+        reconcileCompletedRunIfNeeded(sessionID)
+    }
+
+    /// Test-only: seed a queued prompt without touching the composer.
+    func setQueueForTesting(_ queue: [QueuedPrompt], for sessionID: String) {
+        setQueue(queue, for: sessionID)
     }
     /// Attachments queued for the next prompt (pasted images as data URLs,
     /// project-local files as file URLs).
@@ -550,6 +643,10 @@ final class SessionStore: ObservableObject {
     /// A Stop request must invalidate every already-scheduled retry even if
     /// `finishRun` clears the abort flag before the timer wakes up.
     private var abortGenerationBySession: [String: Int] = [:]
+    /// An abort POST is still in flight. `session.error(aborted)` must not
+    /// clear the abort flag here, or a `session.idle` arriving first would
+    /// flush the queue and send the next prompt before the server is idle.
+    private var pendingAbortRequests: Set<String> = []
     /// Sessions removed from this store. A `prompt_async`/`abort`/snapshot
     /// task can outlive the delete that invalidated it; these tombstones let
     /// the late continuation distinguish "still exists, just not selected"
@@ -579,6 +676,12 @@ final class SessionStore: ObservableObject {
     /// usage, commands, agreement) have no session id to compare, so they use
     /// this to drop responses that belong to a previous server.
     private var connectionGeneration: UInt64 = 0
+    /// Test-only way to emulate a frame that was already queued on the old
+    /// socket when `connect`/`disconnect` bumped the generation.
+    func handleStaleEventForTesting(_ event: DevEvent, generation: UInt64) {
+        guard generation == connectionGeneration else { return }
+        handle(event)
+    }
     /// Test-only hook: mirrors a scheduled auto retry without making a real
     /// network request. Returns whether the retry survived generation checks.
     func testAutoRetrySurvives(sessionID: String, generation: Int) -> Bool {
@@ -586,12 +689,16 @@ final class SessionStore: ObservableObject {
             && abortGenerationBySession[sessionID] == generation
     }
 
-    func pendingDeltaBytesForTesting(partID: String) -> Int {
-        pendingDeltas[partID]?.utf8.count ?? 0
+    func pendingDeltaBytesForTesting(partID: String, messageID: String = "msg_test") -> Int {
+        pendingDeltaByKey[DeltaKey(messageID: messageID, partID: partID)]?.utf8.count ?? 0
     }
 
-    func appendForTesting(_ delta: String, partID: String) {
-        append(delta, to: partID, in: "msg_test", sessionID: selectedSessionID ?? "test")
+    func appendForTesting(_ delta: String, partID: String, messageID: String = "msg_test") {
+        append(delta, to: partID, in: messageID, sessionID: selectedSessionID ?? "test")
+    }
+
+    func flushDeltasForTesting() {
+        flushDeltas()
     }
 
     func testAbortGeneration(for sessionID: String) -> Int {
@@ -655,7 +762,6 @@ final class SessionStore: ObservableObject {
     /// Guard so repeated snapshot flushes cannot stack up: `loadMessages()`
     /// is called from SSE, fallback polling, and connect refresh at once.
     private var messageLoadTasks: [String: Task<Void, Never>] = [:]
-    private var pendingDeltas: [String: String] = [:]
     /// A single huge part can still hold tens of MB before it is flushed.
     /// Bound the buffered tail so a runaway server event cannot allocate
     /// without limit.
@@ -663,7 +769,15 @@ final class SessionStore: ObservableObject {
     /// How many flush cycles each buffered part has gone unresolved. A delta
     /// for a part the snapshot never creates used to be re-queued forever,
     /// keeping the 30ms timer alive for the lifetime of the app.
-    private var pendingDeltaAttempts: [String: Int] = [:]
+    /// Deltas are keyed by `(messageID, partID)` because part ids are only
+    /// unique within a message; two messages can reuse the same part id and
+    /// must not share a buffer.
+    private struct DeltaKey: Hashable {
+        let messageID: String
+        let partID: String
+    }
+    private var pendingDeltaByKey: [DeltaKey: String] = [:]
+    private var pendingDeltaAttemptsByKey: [DeltaKey: Int] = [:]
     private static let maxPendingDeltaAttempts = 4
     private var lastDeltaFlush = Date.distantPast
     private var deltaFlushTask: Task<Void, Never>?
@@ -697,7 +811,16 @@ final class SessionStore: ObservableObject {
             draft = draftsBySession[id] ?? ""
         }
         eventStream.onEvent = { [weak self] event in
-            Task { @MainActor in self?.handle(event) }
+            // A socket can close while its delegate queue has already queued
+            // frames for delivery. Capture the generation here so a stale
+            // frame cannot mutate a newly connected server's state (e.g. a
+            // queued `session.deleted` deleting a restored session with the
+            // same id).
+            let generation = self?.connectionGeneration
+            Task { @MainActor in
+                guard let self, generation == self.connectionGeneration else { return }
+                self.handle(event)
+            }
         }
         eventStream.onDisconnect = { [weak self] in
             Task { @MainActor in self?.scheduleReconnect() }
@@ -773,8 +896,7 @@ final class SessionStore: ObservableObject {
         // and paint the old server's transcript into the new connection.
         messageLoadTasks.values.forEach { $0.cancel() }
         messageLoadTasks = [:]
-        pendingDeltas.removeAll()
-        pendingDeltaAttempts.removeAll()
+        clearPendingDeltas()
         deltaFlushGeneration &+= 1
         deltaFlushTask?.cancel()
         deltaFlushTask = nil
@@ -812,8 +934,7 @@ final class SessionStore: ObservableObject {
         refreshGeneration &+= 1
         messageLoadTasks.values.forEach { $0.cancel() }
         messageLoadTasks = [:]
-        pendingDeltas.removeAll()
-        pendingDeltaAttempts.removeAll()
+        clearPendingDeltas()
         deltaFlushGeneration &+= 1
         deltaFlushTask?.cancel()
         deltaFlushTask = nil
@@ -874,6 +995,7 @@ final class SessionStore: ObservableObject {
         selectedSessionID = nil
         errorMessage = nil
         compactingSessionIDs.removeAll()
+        syncIsCompacting()
         needsConsent = false
         productAgreement = nil
         isAcceptingConsent = false
@@ -891,8 +1013,7 @@ final class SessionStore: ObservableObject {
         pollTasksBySession = [:]
         messageLoadTasks.values.forEach { $0.cancel() }
         messageLoadTasks = [:]
-        pendingDeltas = [:]
-        pendingDeltaAttempts = [:]
+        clearPendingDeltas()
         lastDeltaFlush = .distantPast
         deltaFlushGeneration &+= 1
         deltaFlushTask?.cancel()
@@ -902,6 +1023,7 @@ final class SessionStore: ObservableObject {
         notifiedPermissionIDs.removeAll()
         activeSessionIDs = []
         abortingSessionIDs = []
+        pendingAbortRequests.removeAll()
         draft = ""
         attachments = []
         queuedPrompts = []
@@ -1235,6 +1357,9 @@ final class SessionStore: ObservableObject {
         }
         unreadSessionIDs.remove(id)
         selectedSessionID = id
+        // The published flag follows the visible session; the per-session set
+        // is untouched so a background compaction survives the switch.
+        syncIsCompacting()
         lastStreamActivity = lastStreamActivityBySession[id] ?? Date()
         if let tab = workPanelTabBySession[id] { workPanelTab = tab }
         persistCache()
@@ -1245,8 +1370,7 @@ final class SessionStore: ObservableObject {
         diffs = []
         isLoadingDiff = false
         childSessions = []
-        pendingDeltas.removeAll()
-        pendingDeltaAttempts.removeAll()
+        clearPendingDeltas()
         draft = draftsBySession[id] ?? ""
         if draft != oldDraft { draftToken = UUID() }
         queuedPrompts = queuesBySession[id] ?? []
@@ -1518,8 +1642,8 @@ final class SessionStore: ObservableObject {
         guard let api, let id = selectedSessionID,
               !compactingSessionIDs.contains(id) else { return }
         let generation = connectionGeneration
-        compactingSessionIDs.insert(id)
-        defer { compactingSessionIDs.remove(id) }
+        updateCompacting(true, for: id)
+        defer { updateCompacting(false, for: id) }
         do {
             try await api.postNoContent("session/\(id)/compact")
             guard generation == connectionGeneration,
@@ -1843,10 +1967,17 @@ final class SessionStore: ObservableObject {
         // Keep only deltas for parts that are not in the snapshot yet:
         // SSE can deliver a delta between the server's snapshot read and
         // this assignment, and dropping it loses streamed text.
-        let snapshotPartIDs = Set(fetched.flatMap(\.parts).map(\.id))
-        for partID in pendingDeltas.keys where snapshotPartIDs.contains(partID) {
-            pendingDeltas.removeValue(forKey: partID)
-            pendingDeltaAttempts.removeValue(forKey: partID)
+        // Key by (messageID, partID): part ids are only unique within one
+        // message. A snapshot supersedes deltas for parts it already has,
+        // while deltas for parts not yet saved survive.
+        let snapshotPartIDs = Set(
+            fetched.flatMap { message in
+                message.parts.map { DeltaKey(messageID: message.id, partID: $0.id) }
+            }
+        )
+        for key in pendingDeltaByKey.keys where snapshotPartIDs.contains(key) {
+            pendingDeltaByKey.removeValue(forKey: key)
+            pendingDeltaAttemptsByKey.removeValue(forKey: key)
         }
         autoTitleFromFirstMessageIfNeeded()
     }
@@ -2605,8 +2736,7 @@ final class SessionStore: ObservableObject {
             diffs = []
             childSessions = []
             isLoadingDiff = false
-            pendingDeltas.removeAll()
-            pendingDeltaAttempts.removeAll()
+            clearPendingDeltas()
             inlineErrorsBySession.removeValue(forKey: id)
         }
     }
@@ -2639,14 +2769,17 @@ final class SessionStore: ObservableObject {
         if selectedSessionID == id {
             // Buffered deltas belong to the deleted transcript; leaving them
             // would let a later flush append into the next session.
-            pendingDeltas.removeAll()
-            pendingDeltaAttempts.removeAll()
+            clearPendingDeltas()
         }
         lastSentPromptBySession.removeValue(forKey: id)
         lastStreamActivityBySession.removeValue(forKey: id)
+        // A deleted session can no longer be compacting; drop its marker so
+        // autoSelectRecentSession/select() cannot inherit a stale flag.
+        updateCompacting(false, for: id)
         sessionStatuses.removeValue(forKey: id)
         activeSessionIDs.remove(id)
         abortingSessionIDs.remove(id)
+        pendingAbortRequests.remove(id)
         retryInfoBySession.removeValue(forKey: id)
         inlineErrorsBySession.removeValue(forKey: id)
         unreadSessionIDs.remove(id)
@@ -2721,6 +2854,8 @@ final class SessionStore: ObservableObject {
             finishRun(id)
             return
         }
+        pendingAbortRequests.insert(id)
+        defer { pendingAbortRequests.remove(id) }
         do {
             let _: EmptyResponse = try await api.post("session/\(id)/abort", body: nil)
         } catch {
@@ -2729,7 +2864,11 @@ final class SessionStore: ObservableObject {
                 recordSessionFailure(id, message: UserFacingError.message(error), kind: kind)
             }
         }
+        // Only the abort request's own completion releases the abort flag.
+        // An SSE `session.error(aborted)` or `session.idle` that lands first
+        // must not open the queue while the server is still aborting.
         finishRun(id)
+        abortingSessionIDs.remove(id)
         // The abort response means the server is idle again (or stopped on
         // its own); anything queued during the window can go out now.
         if flushAfter, !isDeleted(id) {
@@ -2825,8 +2964,10 @@ final class SessionStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: reconnecting ? 2_000_000_000 : 6_000_000_000)
                 guard let self, !Task.isCancelled else { return }
                 guard self.activeSessionIDs.contains(sessionID) else { return }
-                let stalled = Date().timeIntervalSince(self.lastStreamActivity)
-                    > Self.streamStallThreshold
+                // Per-session clock: the global `lastStreamActivity` only
+                // tracks the visible session and is refreshed by other
+                // sessions' traffic, which would hide a stuck background run.
+                let stalled = self.isFallbackStalled(sessionID)
                 if (reconnecting || stalled), sessionID == self.selectedSessionID {
                     await self.loadMessages()
                     self.reconcileCompletedRunIfNeeded(sessionID)
@@ -2861,7 +3002,9 @@ final class SessionStore: ObservableObject {
 
     private func finishRun(_ sessionID: String) {
         activeSessionIDs.remove(sessionID)
-        abortingSessionIDs.remove(sessionID)
+        if !pendingAbortRequests.contains(sessionID) {
+            abortingSessionIDs.remove(sessionID)
+        }
         abortGenerationBySession[sessionID, default: 0] &+= 1
         retryInfoBySession.removeValue(forKey: sessionID)
         autoRetryTasksBySession.removeValue(forKey: sessionID)?.cancel()
@@ -3154,8 +3297,9 @@ final class SessionStore: ObservableObject {
                   let part: Part = decode(.object(partObject)),
                   let messageID = partObject["messageID"]?.displayText else { return }
             // The server's part supersedes any buffered deltas for it.
-            pendingDeltas.removeValue(forKey: part.id)
-            pendingDeltaAttempts.removeValue(forKey: part.id)
+            let key = DeltaKey(messageID: messageID, partID: part.id)
+            pendingDeltaByKey.removeValue(forKey: key)
+            pendingDeltaAttemptsByKey.removeValue(forKey: key)
             noteStreamActivity(for: sessionID)
             upsert(part, messageID: messageID, in: sessionID)
         case "message.part.delta":
@@ -3452,26 +3596,32 @@ final class SessionStore: ObservableObject {
         // switches back to it.
         noteStreamActivity(for: sessionID)
         guard sessionID == selectedSessionID else { return }
-        pendingDeltas[partID, default: ""] += delta
-        if let buffered = pendingDeltas[partID], buffered.utf8.count > Self.maxPendingDeltaBytesPerPart {
-            pendingDeltas[partID] = String(buffered.suffix(Self.maxPendingDeltaBytesPerPart))
+        let key = DeltaKey(messageID: messageID, partID: partID)
+        pendingDeltaByKey[key, default: ""] += delta
+        if let buffered = pendingDeltaByKey[key], buffered.utf8.count > Self.maxPendingDeltaBytesPerPart {
+            pendingDeltaByKey[key] = String(buffered.suffix(Self.maxPendingDeltaBytesPerPart))
         }
         // A fresh delta means the part may have just been created; retry from
         // a clean slate instead of inheriting the previous budget. Once the
         // deltas stop, the cap below still retires a part that never appears.
-        pendingDeltaAttempts[partID] = 0
-        let buffered = pendingDeltas[partID]?.count ?? 0
+        pendingDeltaAttemptsByKey[key] = 0
+        let buffered = pendingDeltaByKey[key]?.count ?? 0
         if Date().timeIntervalSince(lastDeltaFlush) >= 0.03 || buffered > 8_192 {
             flushDeltas()
         }
         scheduleDeltaFlush()
     }
 
+    private func clearPendingDeltas() {
+        pendingDeltaByKey.removeAll()
+        pendingDeltaAttemptsByKey.removeAll()
+    }
+
     /// The 30ms batching timer was meant to drain the tail of a stream; it
     /// was scheduled nowhere, so a final short delta stayed buffered until
     /// the next event arrived. One coalesced timer per active burst.
     private func scheduleDeltaFlush() {
-        guard !pendingDeltas.isEmpty, deltaFlushTask == nil else { return }
+        guard !pendingDeltaByKey.isEmpty, deltaFlushTask == nil else { return }
         deltaFlushGeneration &+= 1
         let generation = deltaFlushGeneration
         deltaFlushTask = Task { [weak self] in
@@ -3479,12 +3629,12 @@ final class SessionStore: ObservableObject {
             guard let self,
                   !Task.isCancelled,
                   self.deltaFlushGeneration == generation else { return }
-            if !self.pendingDeltas.isEmpty { self.flushDeltas() }
+            if !self.pendingDeltaByKey.isEmpty { self.flushDeltas() }
             // 只有当前注册的任务可以清理/续约；被 disconnect 取消或替换的
             // 旧任务醒来执行时不会清掉新任务的引用。
             guard self.deltaFlushGeneration == generation else { return }
             self.deltaFlushTask = nil
-            if !self.pendingDeltas.isEmpty { self.scheduleDeltaFlush() }
+            if !self.pendingDeltaByKey.isEmpty { self.scheduleDeltaFlush() }
         }
     }
 
@@ -3494,54 +3644,59 @@ final class SessionStore: ObservableObject {
     private static let deltaTailWindow = 4
 
     private func flushDeltas() {
-        guard !pendingDeltas.isEmpty else { return }
+        guard !pendingDeltaByKey.isEmpty else { return }
         // Resolve against the tail first, then index the rest only if a delta
         // really belongs to an older message. The previous version indexed
         // every part of the transcript on every flush — a 500-message session
         // paid a full walk up to 33 times a second to find one streaming part.
-        var partLocations: [String: (message: Int, part: Int)] = [:]
-        var missing = pendingDeltas
+        var partLocations: [DeltaKey: (message: Int, part: Int)] = [:]
+        var missing = pendingDeltaByKey
         let tailStart = max(0, messages.count - Self.deltaTailWindow)
         for messageIndex in stride(from: messages.count - 1, through: tailStart, by: -1)
         where !missing.isEmpty {
-            for (partIndex, part) in messages[messageIndex].parts.enumerated()
-            where missing[part.id] != nil {
-                partLocations[part.id] = (messageIndex, partIndex)
-                missing.removeValue(forKey: part.id)
+            for (partIndex, part) in messages[messageIndex].parts.enumerated() {
+                let key = DeltaKey(messageID: messages[messageIndex].id, partID: part.id)
+                if missing[key] != nil {
+                    partLocations[key] = (messageIndex, partIndex)
+                    missing.removeValue(forKey: key)
+                }
             }
         }
         if !missing.isEmpty {
-            for (messageIndex, message) in messages[0..<tailStart].enumerated() {
-                for (partIndex, part) in message.parts.enumerated()
-                where missing[part.id] != nil {
-                    partLocations[part.id] = (messageIndex, partIndex)
-                    missing.removeValue(forKey: part.id)
+            for messageIndex in 0..<tailStart {
+                let message = messages[messageIndex]
+                for (partIndex, part) in message.parts.enumerated() {
+                    let key = DeltaKey(messageID: message.id, partID: part.id)
+                    if missing[key] != nil {
+                        partLocations[key] = (messageIndex, partIndex)
+                        missing.removeValue(forKey: key)
+                    }
                 }
             }
         }
         var mutated = false
-        var unresolved: [String: String] = [:]
-        for (partID, delta) in pendingDeltas {
-            if let location = partLocations[partID] {
+        var unresolved: [DeltaKey: String] = [:]
+        for (key, delta) in pendingDeltaByKey {
+            if let location = partLocations[key] {
                 messages[location.message].parts[location.part].text =
                     (messages[location.message].parts[location.part].text ?? "") + delta
-                pendingDeltaAttempts.removeValue(forKey: partID)
+                pendingDeltaAttemptsByKey.removeValue(forKey: key)
                 mutated = true
             } else {
                 // The part hasn't been created yet; keep its deltas buffered
                 // for a few flush cycles. A delta whose part never appears
                 // (e.g. from a session we stopped following) used to be
                 // requeued forever, keeping the 30ms timer awake.
-                let attempts = (pendingDeltaAttempts[partID] ?? 0) + 1
+                let attempts = (pendingDeltaAttemptsByKey[key] ?? 0) + 1
                 if attempts >= Self.maxPendingDeltaAttempts {
-                    pendingDeltaAttempts.removeValue(forKey: partID)
+                    pendingDeltaAttemptsByKey.removeValue(forKey: key)
                 } else {
-                    pendingDeltaAttempts[partID] = attempts
-                    unresolved[partID] = (unresolved[partID] ?? "") + delta
+                    pendingDeltaAttemptsByKey[key] = attempts
+                    unresolved[key] = (unresolved[key] ?? "") + delta
                 }
             }
         }
-        pendingDeltas = unresolved
+        pendingDeltaByKey = unresolved
         lastDeltaFlush = Date()
         if mutated {
             if let id = selectedSessionID {

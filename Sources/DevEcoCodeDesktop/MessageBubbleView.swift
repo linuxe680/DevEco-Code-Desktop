@@ -42,15 +42,22 @@ struct MessageBubble: View {
     }
 
     /// Plain text content of the message, for copy / export actions.
+    /// File parts are included so an attachment-only message has something
+    /// to copy instead of silently clearing the pasteboard.
     private var messageText: String {
-        message.parts
-            .filter { $0.type == "text" && !$0.isInjected }
-            .compactMap { part -> String? in
-                guard let text = part.text else { return nil }
-                let cleaned = visiblePartText(text, useMarkdown: !isUser)
-                return cleaned.isEmpty ? nil : cleaned
+        message.parts.compactMap { part -> String? in
+            guard !part.isInjected else { return nil }
+            if part.type == "file" {
+                let name = part.filename?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let url = part.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return [name, url].filter { !$0.isEmpty }.joined(separator: " — ")
             }
-            .joined(separator: "\n\n")
+            guard part.type == "text", let text = part.text else { return nil }
+            let cleaned = visiblePartText(text, useMarkdown: !isUser)
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        .filter { !$0.isEmpty }
+        .joined(separator: "\n\n")
     }
 
     private var isUser: Bool { message.info.role == "user" }
@@ -456,15 +463,7 @@ struct MessageBubble: View {
         guard !messageText.isEmpty else { return }
         NSPasteboard.general.clearContents()
         if asMarkdown {
-            let markdown = message.parts
-                .filter { $0.type == "text" && !$0.isInjected }
-                .compactMap { part -> String? in
-                    guard let text = part.text else { return nil }
-                    let cleaned = visiblePartText(text, useMarkdown: !isUser)
-                    return cleaned.isEmpty ? nil : cleaned
-                }
-                .joined(separator: "\n\n")
-            NSPasteboard.general.setString(markdown, forType: .string)
+            NSPasteboard.general.setString(messageText, forType: .string)
         } else {
             NSPasteboard.general.setString(messageText, forType: .string)
         }

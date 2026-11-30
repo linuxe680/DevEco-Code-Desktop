@@ -61,6 +61,7 @@ struct ChatView: View {
     @State private var mentionResults: [FsEntry] = []
     @State private var mentionIndex = 0
     @State private var mentionDebounce: Task<Void, Never>?
+    @State private var mentionFetch: Task<Void, Never>?
     @State private var searchQuery = ""
     @State private var searchMatchIndex = 0
     @State private var searchJumpTick = 0
@@ -105,15 +106,16 @@ struct ChatView: View {
 
     private func updateMentionResults() {
         mentionDebounce?.cancel()
+        mentionFetch?.cancel()
         guard let query = mentionToken else {
             mentionResults = []
             return
         }
         // Debounced: one fs/find per 180ms pause instead of per keystroke.
         // Empty query ("@" alone) also fetches, so the picker appears at once.
-        mentionDebounce = Task {
+        mentionDebounce = Task { [weak store] in
             try? await Task.sleep(nanoseconds: 180_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, let store else { return }
             let results = await store.findFiles(query: query)
             guard (mentionToken ?? "") == query, !Task.isCancelled else { return }
             mentionResults = Array(results.prefix(8))
@@ -1334,9 +1336,7 @@ struct ChatView: View {
                     // Jump to the first matching message when searching.
                     searchMatchIndex = 0
                     guard !query.isEmpty,
-                          let first = store.messages.first(where: {
-                              $0.parts.contains { ($0.text ?? "").localizedCaseInsensitiveContains(query) }
-                          }) else { return }
+                          let first = visibleMessages.first else { return }
                     proxy.scrollTo(first.id, anchor: .top)
                 }
                 .onChange(of: visibleMessages.count) { count in
@@ -1681,6 +1681,7 @@ struct ChatView: View {
             mentionResults = []
             mentionIndex = 0
             mentionDebounce?.cancel()
+            mentionFetch?.cancel()
             historyIndex = nil
             draftBeforeHistory = ""
             focusTrigger += 1

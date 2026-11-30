@@ -783,4 +783,161 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertEqual(store.messages.map(\.id), ["m_visible"])
         XCTAssertEqual(store.messageCacheEntryCountForTesting(), 1)
     }
+
+    // MARK: - Published compacting flag
+
+    /// A computed mirror over a private @Published set updates its value but
+    /// sends no objectWillChange; SwiftUI needs a published property.
+    func testIsCompactingIsPublishedAndFollowsSelection() {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        var changes = 0
+        let sink = store.$isCompacting.dropFirst().sink { _ in changes += 1 }
+        defer { sink.cancel() }
+
+        store.setCompactingForTesting(true, for: "s1")
+        XCTAssertTrue(store.isCompacting)
+        XCTAssertEqual(changes, 1)
+
+        store.select("s2")
+        XCTAssertFalse(store.isCompacting, "the idle session must not inherit s1's flag")
+        store.setCompactingForTesting(true, for: "s2")
+        XCTAssertTrue(store.isCompacting(for: "s1"))
+        XCTAssertTrue(store.isCompacting(for: "s2"))
+
+        store.select("s1")
+        XCTAssertTrue(store.isCompacting)
+        store.setCompactingForTesting(false, for: "s1")
+        XCTAssertFalse(store.isCompacting)
+
+        store.select("s2")
+        store.disconnect()
+        XCTAssertFalse(store.isCompacting, "disconnect must not leave a stale compacting flag")
+        XCTAssertGreaterThanOrEqual(changes, 5)
+    }
+
+    // MARK: - Background fallback self-heal
+
+    /// A busy background run is stalled according to its own clock even when
+    /// the visible session's activity is fresh. The old global check made the
+    /// 90s self-heal never fire for background sessions.
+    func testFallbackUsesPerSessionStallClockAndRecovers() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s_visible"
+        store.markActiveForTesting("s_visible")
+        store.handle(try event(
+            #"{"type":"session.status","properties":{"sessionID":"s_visible","status":{"type":"busy"}}}"#
+        ))
+        store.setLastStreamActivityForTesting(Date().addingTimeInterval(-200), for: "s_bg")
+        XCTAssertFalse(store.isFallbackStalledForTesting("s_visible"))
+        XCTAssertTrue(store.isFallbackStalledForTesting("s_bg"), "fresh visible traffic must not hide a stalled background run")
+
+        store.markActiveForTesting("s_bg")
+        try store.setCompletedSnapshotForTesting("s_bg")
+        store.select("s_bg")
+        store.reconcileCompletedRunForTesting("s_bg")
+
+        XCTAssertFalse(store.isSending)
+        XCTAssertEqual(store.sessionStatuses["s_bg"], "idle")
+    }
+
+    // MARK: - Abort/Send now ordering
+
+    /// session.error(aborted) and session.idle may arrive before the abort
+    /// POST returns. Clearing the abort flag there lets a queued "Send now"
+    /// prompt flush in the wrong order; the flag must survive until the abort
+    /// request completes and then be released unconditionally.
+    func testAbortedErrorDoesNotFlushQueueBeforeAbortReturns() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.markActiveForTesting("s1", aborting: true)
+        store.markAbortRequestPendingForTesting("s1")
+        let second = QueuedPrompt(text: "second", model: nil, variant: nil)
+        store.setQueueForTesting([second], for: "s1")
+
+        store.handle(try event(
+            #"{"type":"session.error","properties":{"sessionID":"s1","error":{"name":"MessageAbortedError","data":{"message":"Aborted"}}}}"#
+        ))
+        XCTAssertTrue(store.isAbortingForTesting("s1"), "abort flag must survive the SSE error")
+        XCTAssertEqual(store.queuedPrompts.map(\.text), ["second"])
+
+        store.handle(try event(
+            #"{"type":"session.idle","properties":{"sessionID":"s1"}}"#
+        ))
+        XCTAssertTrue(store.isAbortingForTesting("s1"), "idle before the abort response must not flush the queue")
+        XCTAssertEqual(store.queuedPrompts.map(\.text), ["second"])
+
+        store.completeAbortForTesting("s1")
+        XCTAssertFalse(store.isAbortingForTesting("s1"), "the abort response must release the flag")
+        XCTAssertFalse(store.isSending)
+    }
+
+    /// A frame already queued on a prior socket must not delete a restored
+    /// session with the same id after reconnect.
+    @MainActor
+    func testStaleSSEEventIsRejectedAfterReconnect() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        let stale = try event(
+            #"{"type":"session.deleted","properties":{"sessionID":"s1"}}"#
+        )
+        store.handleStaleEventForTesting(stale, generation: 99)
+        XCTAssertNotNil(store.selectedSessionID)
+
+        store.handle(stale)
+        XCTAssertNil(store.selectedSessionID)
+    }
+
+    /// Part ids are only unique within a message. Deltas for the same part id
+    /// in two different messages must stay separate and land in their own
+    /// transcript part.
+    @MainActor
+    func testDeltasAreKeyedByBothMessageAndPart() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.messages = [
+            MessageRecord(
+                info: MessageInfo(id: "m1", role: "assistant", modelID: nil, providerID: nil),
+                parts: [Part(id: "p_shared", type: "text", text: "")]
+            ),
+            MessageRecord(
+                info: MessageInfo(id: "m2", role: "assistant", modelID: nil, providerID: nil),
+                parts: [Part(id: "p_shared", type: "text", text: "")]
+            ),
+        ]
+        store.handle(try event(
+            #"{"type":"message.part.delta","properties":{"sessionID":"s1","messageID":"m1","partID":"p_shared","field":"text","delta":"one"}}"#
+        ))
+        store.handle(try event(
+            #"{"type":"message.part.delta","properties":{"sessionID":"s1","messageID":"m2","partID":"p_shared","field":"text","delta":"two"}}"#
+        ))
+        store.flushDeltasForTesting()
+        XCTAssertEqual(store.messages[0].parts[0].text, "one")
+        XCTAssertEqual(store.messages[1].parts[0].text, "two")
+    }
+
+    /// A part-update that reuses an id in another message must not discard
+    /// buffered deltas for the original message.
+    @MainActor
+    func testPartUpdateClearsOnlyMatchingMessageDelta() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.messages = [
+            MessageRecord(
+                info: MessageInfo(id: "m1", role: "assistant", modelID: nil, providerID: nil),
+                parts: []
+            ),
+        ]
+        let delta = try event(
+            #"{"type":"message.part.delta","properties":{"sessionID":"s1","messageID":"m1","partID":"p1","field":"text","delta":"keep"}}"#
+        )
+        store.handle(delta)
+        XCTAssertEqual(store.pendingDeltaBytesForTesting(partID: "p1", messageID: "m1"), 4)
+
+        store.handle(try event(
+            #"{"type":"message.part.updated","properties":{"sessionID":"s1","messageID":"m2","part":{"id":"p1","messageID":"m2","type":"text","text":"other"}}}"#
+        ))
+        XCTAssertEqual(store.pendingDeltaBytesForTesting(partID: "p1", messageID: "m1"), 4)
+    }
+
 }

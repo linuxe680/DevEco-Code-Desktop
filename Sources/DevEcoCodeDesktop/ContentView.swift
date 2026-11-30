@@ -121,17 +121,14 @@ struct ContentView: View {
             }
             store.serverDefaultModel = providers.defaultModel
             store.availableModels = providers.allModelIDs
-            applyServerDefaultModelIfNeeded()
         }
         .onChange(of: providers.defaultModel) { _ in
             store.serverDefaultModel = providers.defaultModel
             store.availableModels = providers.allModelIDs
-            applyServerDefaultModelIfNeeded()
         }
         .onChange(of: providers.allModelChoices) { _ in
             store.availableModels = providers.allModelIDs
             store.repairStaleModelSelection()
-            applyServerDefaultModelIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: .openQuickSwitch)) { _ in
             showSwitcher = true
@@ -259,16 +256,6 @@ struct ContentView: View {
     private func updateDockBadge() {
         let pending = store.pendingPermissions.count + store.pendingQuestions.count
         NSApp.dockTile.badgeLabel = pending > 0 ? "\(pending)" : nil
-    }
-
-    /// Show the server's configured model in the picker instead of leaving it
-    /// on "Server default" once the provider list has loaded.
-    private func applyServerDefaultModelIfNeeded() {
-        guard store.selectedModel == nil else { return }
-        let candidate = providers.defaultModel
-        guard !candidate.isEmpty,
-              providers.allModelChoices.contains(where: { $0.id == candidate }) else { return }
-        store.selectedModel = candidate
     }
 
     private func chooseBinary() {
