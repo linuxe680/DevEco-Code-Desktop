@@ -10,7 +10,43 @@ struct GlobalCommandPaletteView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var query = ""
+    @State private var selectedIndex = 0
     @FocusState private var fieldFocused: Bool
+
+    /// Flat result order matching the visible sections: commands, sessions,
+    /// projects. Used by arrow-key / Tab navigation and Enter.
+    private enum PaletteRow: Hashable {
+        case command(Int)
+        case session(String)
+        case project(String)
+    }
+
+    private var rows: [PaletteRow] {
+        var result: [PaletteRow] = []
+        result += filteredCommands.indices.map(PaletteRow.command)
+        result += filteredSessions.map { .session($0.id) }
+        result += recentProjects.map { .project($0.path) }
+        return result
+    }
+
+    private func moveSelection(_ delta: Int) {
+        guard !rows.isEmpty else { return }
+        selectedIndex = (selectedIndex + delta + rows.count) % rows.count
+    }
+
+    private func runSelected() {
+        guard rows.indices.contains(selectedIndex) else { return }
+        switch rows[selectedIndex] {
+        case .command(let index): run(filteredCommands[index])
+        case .session(let id): commitSession(id)
+        case .project(let path): commitProject(path)
+        }
+    }
+
+    private func isSelected(_ row: PaletteRow) -> Bool {
+        guard let index = rows.firstIndex(of: row) else { return false }
+        return selectedIndex == index
+    }
 
     private let commands: [CommandAction]
 
@@ -82,7 +118,8 @@ struct GlobalCommandPaletteView: View {
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .focused($fieldFocused)
-                    .onSubmit { runTopResult() }
+                    .onChange(of: query) { _ in selectedIndex = 0 }
+                    .onSubmit { runSelected() }
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -106,8 +143,8 @@ struct GlobalCommandPaletteView: View {
                 List {
                     if !filteredCommands.isEmpty {
                         Section(NSLocalizedString("Commands", comment: "")) {
-                            ForEach(filteredCommands) { command in
-                                Button { run(command) } label: {
+                            ForEach(Array(filteredCommands.enumerated()), id: \.element.id) { offset, command in
+                                Button { selectedIndex = offset; run(command) } label: {
                                     HStack(spacing: 10) {
                                         Image(systemName: command.symbol)
                                             .foregroundStyle(.secondary)
@@ -129,6 +166,9 @@ struct GlobalCommandPaletteView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .listRowBackground(
+                                    isSelected(.command(offset)) ? Theme.hoverFill : Color.clear
+                                )
                             }
                         }
                     }
@@ -160,6 +200,9 @@ struct GlobalCommandPaletteView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .listRowBackground(
+                                    isSelected(.session(session.id)) ? Theme.hoverFill : Color.clear
+                                )
                             }
                         }
                     }
@@ -186,6 +229,9 @@ struct GlobalCommandPaletteView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .listRowBackground(
+                                    isSelected(.project(project.path)) ? Theme.hoverFill : Color.clear
+                                )
                             }
                         }
                     }
@@ -195,17 +241,46 @@ struct GlobalCommandPaletteView: View {
         }
         .frame(width: 560, height: 460)
         .background(Theme.chromeFill)
-        .onAppear { fieldFocused = true }
+        .onAppear {
+            fieldFocused = true
+            installKeyMonitor()
+        }
+        .onDisappear {
+            removeKeyMonitor()
+        }
     }
 
-    private func runTopResult() {
-        if let command = filteredCommands.first {
-            run(command)
-        } else if let session = filteredSessions.first {
-            commit(session)
-        } else if let project = recentProjects.first {
-            commit(project)
+    @State private var keyMonitor: Any?
+
+    /// macOS 12 has no SwiftUI `onKeyPress`; a local NSEvent monitor covers
+    /// ↑/↓/Tab while the palette owns the key window.
+    private func installKeyMonitor() {
+        // Replacing the token without unregistering leaks the previous
+        // monitor, which keeps consuming arrows/Tab after the palette closes.
+        removeKeyMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard fieldFocused else { return event }
+            switch event.keyCode {
+            case 125: // down arrow
+                moveSelection(1)
+                return nil
+            case 126: // up arrow
+                moveSelection(-1)
+                return nil
+            case 48: // tab
+                moveSelection(event.modifierFlags.contains(.shift) ? -1 : 1)
+                return nil
+            default:
+                return event
+            }
         }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+        keyMonitor = nil
     }
 
     private func run(_ command: CommandAction) {
@@ -214,12 +289,20 @@ struct GlobalCommandPaletteView: View {
     }
 
     private func commit(_ session: Session) {
-        store.select(session.id)
+        commitSession(session.id)
+    }
+
+    private func commitSession(_ sessionID: String) {
+        store.select(sessionID)
         dismiss()
     }
 
     private func commit(_ project: URL) {
-        server.openProject(project)
+        commitProject(project.path)
+    }
+
+    private func commitProject(_ path: String) {
+        server.openProject(URL(fileURLWithPath: path))
         dismiss()
     }
 }

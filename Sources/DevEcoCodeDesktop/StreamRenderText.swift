@@ -17,15 +17,18 @@ enum StreamRenderText {
 
         let lines = Array(text.split(separator: "\n", omittingEmptySubsequences: false))
         var openFenceStart: Int?
+        var openFenceLength = 0
         var lastCompleteFence: Int?
         for (index, rawLine) in lines.enumerated() {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("```") else { continue }
+            guard let fence = markdownFence(rawLine) else { continue }
             if openFenceStart != nil {
+                guard fence.length >= openFenceLength, fence.info.isEmpty else { continue }
                 openFenceStart = nil
+                openFenceLength = 0
                 lastCompleteFence = index
             } else {
                 openFenceStart = index
+                openFenceLength = fence.length
             }
         }
 

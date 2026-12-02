@@ -14,6 +14,9 @@ final class ToolingStore: ObservableObject {
     private var generation = 0
     private var directory: String?
     private var workspace: String?
+    /// Identity of the in-flight `loadTask`. `load()` bumps `generation`
+    /// itself, so the task cannot recognise itself by that counter.
+    private var loadTaskID: UUID?
 
     func connect(baseURL: URL) {
         if let api, api.baseURL == baseURL, loadTask != nil { return }
@@ -22,10 +25,7 @@ final class ToolingStore: ObservableObject {
         loadTask?.cancel()
         loadTask = nil
         api = APIClient(baseURL: baseURL)
-        loadTask = Task { [weak self] in
-            await self?.load()
-            self?.loadTask = nil
-        }
+        startTrackedLoad()
     }
 
     func configureLocation(directory: String?, workspace: String?) {
@@ -35,10 +35,25 @@ final class ToolingStore: ObservableObject {
         guard changed, api != nil else { return }
         // A project switch must invalidate the fetch already running for the
         // previous location; its skills/agents belong to another workspace.
+        generation &+= 1
         loadTask?.cancel()
+        startTrackedLoad()
+    }
+
+    /// Starts a load that clears `loadTask` when it finishes.
+    ///
+    /// Comparing `generation` here never worked: `load()` increments it on
+    /// entry, so the guard was always false and `loadTask` stayed non-nil for
+    /// the lifetime of the store — making every later `connect` to the same
+    /// URL look like a load already in progress.
+    private func startTrackedLoad() {
+        let taskID = UUID()
+        loadTaskID = taskID
         loadTask = Task { [weak self] in
             await self?.load()
-            self?.loadTask = nil
+            guard let self, self.loadTaskID == taskID else { return }
+            self.loadTask = nil
+            self.loadTaskID = nil
         }
     }
 
@@ -50,6 +65,7 @@ final class ToolingStore: ObservableObject {
         generation &+= 1
         loadTask?.cancel()
         loadTask = nil
+        loadTaskID = nil
         api = nil
         directory = nil
         workspace = nil

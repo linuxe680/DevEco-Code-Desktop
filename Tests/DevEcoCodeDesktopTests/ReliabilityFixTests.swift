@@ -10,6 +10,19 @@ final class ReliabilityFixTests: XCTestCase {
         XCTAssertTrue(redacted.contains("REDACTED"))
     }
 
+    func testLogRedactionMasksHeaderEnvAndCliSecrets() {
+        let samples = [
+            "X-API-Key: abcdef123456",
+            "PASSWORD=hunter2",
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI",
+            "mysql -psecret123",
+        ]
+        for text in samples {
+            let redacted = ServerManager.redact(text)
+            XCTAssertTrue(redacted.contains("REDACTED"), "not redacted: \(text)")
+        }
+    }
+
     func testLogRedactionLeavesNormalText() {
         let text = "deveco serve listening on 127.0.0.1:4096"
         XCTAssertEqual(ServerManager.redact(text), text)
@@ -270,6 +283,19 @@ final class ReliabilityFixTests: XCTestCase {
         let started = Date()
         XCTAssertTrue(launched.waitUntilExit(timeout: 3))
         XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+    }
+
+    /// A held port reservation must make the same port unbindable by another
+    /// instance until it is released — this is the TOCTOU window closing.
+    func testPortReservationBlocksConcurrentBindUntilReleased() {
+        let port = ServerManager.firstFreePort(from: 49_000)!
+        let reservation = ServerManager.bindPort(port)
+        XCTAssertNotNil(reservation)
+        XCTAssertNil(ServerManager.bindPort(port))
+        close(reservation!)
+        let afterRelease = ServerManager.bindPort(port)
+        XCTAssertNotNil(afterRelease)
+        if let afterRelease { close(afterRelease) }
     }
 
     @MainActor

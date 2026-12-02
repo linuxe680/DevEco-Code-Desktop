@@ -202,6 +202,20 @@ extension P3ReliabilityTests {
         )
     }
 
+    /// Errors from other NSError domains used to bypass `sanitize` entirely,
+    /// leaking raw Cocoa file-format text into the banner.
+    func testUserFacingErrorSanitizesUnknownNSErrorDomain() {
+        let error = NSError(
+            domain: "com.example.other",
+            code: 42,
+            userInfo: [NSLocalizedDescriptionKey: "The data couldn't be read because it isn't in the correct format."]
+        )
+        XCTAssertEqual(
+            UserFacingError.message(error),
+            "Stored data could not be read. The app will rebuild it automatically."
+        )
+    }
+
     private func withFreshDefaults(_ body: () -> Void) {
         let defaults = UserDefaults.standard
         let savedFont = defaults.object(forKey: AppSettings.Keys.chatFontSize)

@@ -168,8 +168,16 @@ final class TranscriptRowCache {
             return searchResult
         }
         let result = messages.filter { message in
-            message.parts.contains {
-                !$0.isInjected && ($0.text ?? "").localizedCaseInsensitiveContains(query)
+            message.parts.contains { part in
+                guard !part.isInjected else { return false }
+                if (part.text ?? "").localizedCaseInsensitiveContains(query) { return true }
+                if (part.filename ?? "").localizedCaseInsensitiveContains(query) { return true }
+                if let state = part.state {
+                    if (state.output ?? "").localizedCaseInsensitiveContains(query) { return true }
+                    if (state.error ?? "").localizedCaseInsensitiveContains(query) { return true }
+                    if (state.title ?? "").localizedCaseInsensitiveContains(query) { return true }
+                }
+                return false
             }
         }
         searchRevision = revision
@@ -199,17 +207,28 @@ final class TranscriptRowCache {
             for part in message.parts {
                 hasher.combine(part.id)
                 hasher.combine(part.type)
-                hasher.combine(part.text?.utf8.count)
+                hasher.combine(part.text.map(textFingerprint))
                 hasher.combine(part.tool)
                 hasher.combine(part.state?.status)
-                hasher.combine(part.state?.title?.utf8.count)
-                hasher.combine(part.state?.output?.utf8.count)
-                hasher.combine(part.state?.error?.utf8.count)
+                hasher.combine(part.state?.title.map(textFingerprint))
+                hasher.combine(part.state?.output.map(textFingerprint))
+                hasher.combine(part.state?.error.map(textFingerprint))
                 hasher.combine(part.state?.time?.start)
                 hasher.combine(part.state?.time?.end)
             }
         }
         return UInt64(bitPattern: Int64(hasher.finalize()))
+    }
+
+    /// FNV-1a over the UTF-8 bytes; catches same-length edits without copying
+    /// the string. The byte iterator is zero-allocation.
+    private static func textFingerprint(_ text: String) -> UInt64 {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1_097_951_011
+        }
+        return hash
     }
 
     // MARK: Folding
@@ -223,7 +242,9 @@ final class TranscriptRowCache {
 
         let day = message.info.createdDate.map { Calendar.current.startOfDay(for: $0) }
         let showDay = day != nil && day != state.lastDay
-        state.lastDay = day
+        // An undated message must not clear the last seen day, otherwise the
+        // next same-day message draws a duplicate separator.
+        if day != nil { state.lastDay = day }
 
         let notice = decorations
             ? message.parts

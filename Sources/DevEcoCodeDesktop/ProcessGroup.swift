@@ -21,24 +21,90 @@ enum ProcessGroupLauncher {
         let stderr: FileHandle
     }
 
-    struct Launched {
+    struct Launched: Sendable {
         let pid: pid_t
+        /// `ps` start time of the group leader, captured at launch. Compared
+        /// before the SIGKILL escalation so a recycled PID cannot be killed.
+        let startTime: String?
+        /// True when this process was launched by us. Only a direct child can
+        /// be reaped with `waitpid`; a server adopted from a previous run has
+        /// to be polled and signalled by PID instead.
+        let isChild: Bool
+
+        init(pid: pid_t, startTime: String?, isChild: Bool = true) {
+            self.pid = pid
+            self.startTime = startTime
+            self.isChild = isChild
+        }
+
+        /// Takes over a server that outlived the previous launch. It is not our
+        /// child, so it cannot be reaped and its start time must be read back
+        /// from `ps` to keep the PID-reuse guard meaningful.
+        init(adopting pid: pid_t) {
+            self.pid = pid
+            self.startTime = Self.leaderStartTime(pid)
+            self.isChild = false
+        }
+
+        /// Signals the tree. A child owns its own process group (see `launch`),
+        /// so the negative PID reaches every descendant. An adopted process may
+        /// have been started outside this app, so only signal the group when it
+        /// is still its own leader.
+        private func signalTree(_ sig: Int32) {
+            guard pid > 0 else { return }
+            if isChild || getpgid(pid) == pid {
+                _ = kill(-pid, sig)
+            } else {
+                _ = kill(pid, sig)
+            }
+        }
 
         /// Sends SIGTERM to the whole group. If the group is still alive after
         /// `gracePeriod`, escalates to SIGKILL so no orphan can survive.
         func terminate(gracePeriod: TimeInterval = 1.5) {
             let group = pid
             guard group > 0 else { return }
-            _ = kill(-group, SIGTERM)
+            signalTree(SIGTERM)
             guard gracePeriod > 0 else { return }
+            let expectedStart = startTime
             DispatchQueue.global(qos: .userInitiated).asyncAfter(
                 deadline: .now() + gracePeriod
-            ) {
+            ) { [self] in
                 // ESRCH means the group is already gone — nothing to do.
-                if kill(-group, 0) == 0 {
-                    _ = kill(-group, SIGKILL)
+                guard kill(-group, 0) == 0 else { return }
+                // Skip only when a *live* leader is no longer the process we
+                // launched (PID reuse). A leader that already exited reports no
+                // start time at all; treating that as "different" skipped the
+                // SIGKILL entirely and left its children holding the port.
+                if let expectedStart, let currentStart = Self.leaderStartTime(group),
+                   currentStart != expectedStart {
+                    return
                 }
+                self.signalTree(SIGKILL)
             }
+        }
+
+        /// Immediate SIGKILL, honouring the same child/adopted distinction as
+        /// `terminate`. Callers that timed out waiting for a graceful exit use
+        /// this instead of signalling the group directly, which would miss an
+        /// adopted server that is not a group leader.
+        func forceKill() {
+            signalTree(SIGKILL)
+        }
+
+        fileprivate static func leaderStartTime(_ pid: pid_t) -> String? {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/bin/ps")
+            task.arguments = ["-p", String(pid), "-o", "lstart="]
+            let pipe = Pipe()
+            task.standardOutput = pipe
+            task.standardError = FileHandle.nullDevice
+            guard (try? task.run()) != nil else { return nil }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            let text = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return text.isEmpty ? nil : text
         }
 
         /// Blocks the calling thread until every process in the group is gone.
@@ -48,6 +114,16 @@ enum ProcessGroupLauncher {
             let group = pid
             guard group > 0 else { return true }
             let deadline = Date().addingTimeInterval(timeout)
+            // An adopted server is not our child, so `waitpid` reports ECHILD
+            // immediately and the group probe below would misread that as
+            // "already exited". Poll the process itself instead.
+            guard isChild else {
+                while Date() < deadline {
+                    if kill(group, 0) != 0, errno == ESRCH { return true }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                return kill(group, 0) != 0 && errno == ESRCH
+            }
             var leaderReaped = false
             while Date() < deadline {
                 if !leaderReaped {
@@ -143,7 +219,7 @@ enum ProcessGroupLauncher {
         }
         guard spawnResult == 0 else { throw spawnError(spawnResult, operation: "posix_spawn") }
 
-        return Launched(pid: pid)
+        return Launched(pid: pid, startTime: Launched.leaderStartTime(pid))
     }
 
     private static func spawnError(_ code: Int32, operation: String) -> Error {

@@ -4,10 +4,23 @@ import UserNotifications
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let server = ServerManager()
-    /// 强引用：Dock 菜单的"新建会话"必须在 Scene 生命周期之外始终可用。
-    private var store: SessionStore?
+    /// SwiftUI creates the delegate lazily, so `App.init()` cannot reliably
+    /// `attach(store:)` to the instance it will actually register. A shared
+    /// reference set from `init()` is read at the point of use instead.
+    private static var sharedStore: SessionStore?
+    private var store: SessionStore? { Self.sharedStore }
+    private var menuBarIcon: MenuBarIcon?
+
+    static func registerStore(_ store: SessionStore) {
+        sharedStore = store
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The delegate instance SwiftUI registers is guaranteed to exist here.
+        UNUserNotificationCenter.current().delegate = self
+        if let store {
+            menuBarIcon = MenuBarIcon(server: server, store: store)
+        }
         AppSettings.applyAppearanceOverride()
         // Some macOS versions create the process-wide URL cache before the
         // first request. Replacing it with a memory-only cache prevents
@@ -24,12 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await MainActor.run { NSApp.applicationIconImage = icon }
             }
         }
-    }
-
-    func attach(store: SessionStore) {
-        self.store = store
-        // Notification taps route back to the session they came from.
-        UNUserNotificationCenter.current().delegate = self
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -65,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func quickSwitchFromDock() {
-        NotificationCenter.default.post(name: .openQuickSwitch, object: nil)
+        NotificationCenter.postToKeyWindow(.openQuickSwitch)
     }
 }
 
@@ -130,7 +137,7 @@ struct DevEcoCodeDesktopApp: App {
         let providers = ProviderStore()
         _store = StateObject(wrappedValue: store)
         _providers = StateObject(wrappedValue: providers)
-        appDelegate.attach(store: store)
+        AppDelegate.registerStore(store)
         // The toggle requests authorization when enabled; repeat once at
         // launch for users who enabled it before granting permission.
         if AppSettings.notifyOnComplete {
@@ -151,44 +158,47 @@ struct DevEcoCodeDesktopApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .newItem) {
+                // WindowGroup's own "New Window" already owns ⌘N on macOS 12;
+                // giving New Session the same key made ⌘N create an empty
+                // window instead. Use a distinct shortcut for new sessions.
                 Button(NSLocalizedString("New Session", comment: "")) { store.createSession() }
-                    .keyboardShortcut("n", modifiers: .command)
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button(NSLocalizedString("Next Unread Session", comment: "")) {
                     store.selectNextUnreadSession()
                 }
                 .keyboardShortcut("u", modifiers: [.command, .option])
                 Button(NSLocalizedString("Quick Switch…", comment: "")) {
-                    NotificationCenter.default.post(name: .openQuickSwitch, object: nil)
+                    NotificationCenter.postToKeyWindow(.openQuickSwitch)
                 }
                 .keyboardShortcut("k", modifiers: .command)
                 Button(NSLocalizedString("Command Palette…", comment: "")) {
-                    NotificationCenter.default.post(name: .openQuickSwitch, object: nil)
+                    NotificationCenter.postToKeyWindow(.openQuickSwitch)
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button(NSLocalizedString("Choose Project Folder…", comment: "")) { appDelegate.server.chooseFolder() }
                 Divider()
                 Button(NSLocalizedString("Find in Conversation", comment: "")) {
-                    NotificationCenter.default.post(name: .openConversationSearch, object: nil)
+                    NotificationCenter.postToKeyWindow(.openConversationSearch)
                 }
                 .keyboardShortcut("f", modifiers: .command)
                 Button(NSLocalizedString("Toggle Sidebar", comment: "")) {
-                    NotificationCenter.default.post(name: .toggleSidebar, object: nil)
+                    NotificationCenter.postToKeyWindow(.toggleSidebar)
                 }
                 .keyboardShortcut("b", modifiers: .command)
                 Button(NSLocalizedString("Scroll to Top", comment: "")) {
-                    NotificationCenter.default.post(name: .scrollTranscriptToTop, object: nil)
+                    NotificationCenter.postToKeyWindow(.scrollTranscriptToTop)
                 }
                 .keyboardShortcut(.upArrow, modifiers: .command)
                 Button(NSLocalizedString("Scroll to Bottom", comment: "")) {
-                    NotificationCenter.default.post(name: .scrollTranscriptToBottom, object: nil)
+                    NotificationCenter.postToKeyWindow(.scrollTranscriptToBottom)
                 }
                 .keyboardShortcut(.downArrow, modifiers: .command)
                 Button(NSLocalizedString("Review File Changes", comment: "")) {
-                    NotificationCenter.default.post(name: .openWorkPanel, object: nil)
+                    NotificationCenter.postToKeyWindow(.openWorkPanel)
                 }
                 .keyboardShortcut("j", modifiers: .command)
                 Button(NSLocalizedString("Export Session…", comment: "")) {
-                    NotificationCenter.default.post(name: .exportSelectedSession, object: nil)
+                    NotificationCenter.postToKeyWindow(.exportSelectedSession)
                 }
                 Divider()
                 Button(NSLocalizedString("Stop Generating", comment: "")) {

@@ -75,6 +75,11 @@ struct ScrollProgressTracker: NSViewRepresentable {
     final class ProgressTrackerView: NSView {
         var onProgress: ((CGFloat) -> Void)?
         private var observers: [NSObjectProtocol] = []
+        /// Last value handed to SwiftUI. Bounds notifications fire on every
+        /// scrolled pixel, and each one used to re-evaluate the entire ChatView
+        /// body (composer, lazy transcript, overview) for a change far below
+        /// what the 12pt-wide indicator can show.
+        private var lastReportedProgress: CGFloat?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -100,6 +105,8 @@ struct ScrollProgressTracker: NSViewRepresentable {
                   let onProgress else { return }
             let maxY = max(0, document.bounds.height - scroll.contentView.bounds.height)
             let progress = maxY <= 0 ? 1 : min(1, max(0, scroll.contentView.bounds.origin.y / maxY))
+            if let last = lastReportedProgress, abs(last - progress) < 0.002 { return }
+            lastReportedProgress = progress
             onProgress(progress)
         }
 

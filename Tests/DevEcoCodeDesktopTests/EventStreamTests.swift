@@ -68,6 +68,16 @@ final class EventStreamTests: XCTestCase {
         XCTAssertEqual(events[0].type, "e")
     }
 
+    /// Some servers put the event type only in the SSE `event:` field and
+    /// send a bare JSON object in `data:`. It must decode as a normal event.
+    func testEventNameSuppliesMissingType() {
+        let chunk = Data("event: message.part.updated\ndata: {\"properties\":{\"id\":\"p1\"}}\n\n".utf8)
+        stream.ingest(chunk)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events[0].type, "message.part.updated")
+        XCTAssertEqual(events[0].property("id"), "p1")
+    }
+
     func testNonEventStreamResponseIsRejected() {
         let url = URL(string: "http://127.0.0.1:4096/event")!
         let task = URLSession.shared.dataTask(with: url)

@@ -9,6 +9,9 @@ import Foundation
 /// project-relative branch could never be taken.
 func resolveProjectPath(_ path: String, projectDirectory: URL) -> URL {
     guard !path.isEmpty else { return projectDirectory }
+    if path.hasPrefix("~/") {
+        return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+    }
     if (path as NSString).isAbsolutePath {
         return URL(fileURLWithPath: path)
     }

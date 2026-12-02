@@ -167,11 +167,35 @@ private struct ContextDetailsPopover: View {
 /// re-decoding a multi-MB screenshot each time would spike the CPU.
 enum ImageCache {
     static let cache = NSCache<NSString, NSImage>()
-    static let maxCacheableBytes = 2 * 1024 * 1024
 
     static func configure() {
         cache.countLimit = 128
         cache.totalCostLimit = 128 * 1024 * 1024
+    }
+
+    /// Compact, stable cache key for an attachment URL.
+    ///
+    /// The raw URL is used as the key before this change, and a pasted image
+    /// arrives as a multi-megabyte `data:` URL — NSCache copies its keys, so
+    /// every cached thumbnail also pinned the full base64 string in memory.
+    /// A length-prefixed FNV-1a digest keeps the key a few bytes wide.
+    static func cacheKey(for urlString: String) -> NSString {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in urlString.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1_097_951_011
+        }
+        return "\(urlString.utf8.count)-\(hash)" as NSString
+    }
+
+    /// Resident size of the decoded bitmap, which is what the cache actually
+    /// holds. `data.count` is the compressed size and can understate a
+    /// screenshot by an order of magnitude.
+    static func cost(of image: NSImage) -> Int {
+        let pixels = image.representations.reduce(0) {
+            $0 + max(0, $1.pixelsWide) * max(0, $1.pixelsHigh)
+        }
+        return max(1, pixels * 4)
     }
 
     /// Bounds decoded bitmaps. A screenshot that arrives as a 12MP data URL
@@ -286,7 +310,7 @@ struct AttachmentChip: View {
 
     private func loadImage() -> NSImage? {
         guard let urlString else { return nil }
-        let key = urlString as NSString
+        let key = ImageCache.cacheKey(for: urlString)
         if let cached = ImageCache.cache.object(forKey: key) {
             return cached
         }
@@ -299,10 +323,12 @@ struct AttachmentChip: View {
             data = nil
         }
         guard let data, let image = ImageCache.decoded(data) else { return nil }
-        if data.count <= ImageCache.maxCacheableBytes {
-            let cost = max(1, data.count)
-            ImageCache.cache.setObject(image, forKey: key, cost: cost)
-        }
+        // Cache every decoded image, not just the small ones: a screenshot over
+        // 2MB is exactly the common case, and skipping it meant re-reading and
+        // re-decoding the bitmap on every body evaluation of a streaming
+        // transcript. `totalCostLimit` (not a source-size cutoff) is what keeps
+        // memory bounded.
+        ImageCache.cache.setObject(image, forKey: key, cost: ImageCache.cost(of: image))
         return image
     }
 
@@ -956,6 +982,9 @@ func colorizedDiff(_ patch: String) -> AttributedString {
         var segment = AttributedString(text + "\n")
         if text.hasPrefix("@@") {
             segment.foregroundColor = .blue
+        } else if text.hasPrefix("+++ ") || text.hasPrefix("--- ") {
+            // Unified-diff file headers, not added/removed content.
+            segment.foregroundColor = .secondary
         } else if text.hasPrefix("+") {
             segment.foregroundColor = .green
         } else if text.hasPrefix("-") {
@@ -1209,8 +1238,12 @@ struct QuestionBanner: View {
     private func customField(index: Int, question: UserQuestionInfo) -> some View {
         HStack(spacing: 6) {
             let custom = store.questionDraft(for: request.id).customAnswers[index] ?? ""
-            Image(systemName: isSelected(index, custom) ? "checkmark.circle.fill" : "pencil")
-                .foregroundStyle(.secondary)
+            // A typed custom answer is the selection, but it never enters
+            // `selections` (those hold option labels), so asking `isSelected`
+            // here left the icon on "pencil" forever. Reflect the field itself.
+            let hasCustom = !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            Image(systemName: hasCustom ? "checkmark.circle.fill" : "pencil")
+                .foregroundStyle(hasCustom ? Color.accentColor : .secondary)
             TextField("Custom answer…", text: Binding(
                 get: { store.questionDraft(for: request.id).customAnswers[index] ?? "" },
                 set: { value in

@@ -76,6 +76,27 @@ func markdownProseBlocksCacheToken(for text: String) -> AnyObject? {
     MarkdownCache.proseBlocks.object(forKey: text as NSString)
 }
 
+struct MarkdownFence {
+    let length: Int
+    let info: String
+}
+
+/// CommonMark allows up to three leading spaces before a fence. Returns the
+/// fence length and info string, or nil for a normal line.
+func markdownFence(_ line: Substring) -> MarkdownFence? {
+    var rest = line
+    var indent = 0
+    while indent < 3, rest.first == " " {
+        rest = rest.dropFirst()
+        indent += 1
+    }
+    guard rest.first == "`" else { return nil }
+    let ticks = rest.prefix(while: { $0 == "`" }).count
+    guard ticks >= 3 else { return nil }
+    let info = rest.dropFirst(ticks).trimmingCharacters(in: .whitespaces)
+    return MarkdownFence(length: ticks, info: info)
+}
+
 /// Splits assistant output into prose and fenced code blocks. An unterminated
 /// fence (mid-stream) renders its tail as code, so the block appears styled
 /// immediately instead of flashing as plain text.
@@ -88,30 +109,32 @@ func parseMarkdownSegments(_ content: String) -> [MarkdownSegment] {
     var textLines: [String] = []
     var codeLines: [String] = []
     var currentLang = ""
-    var inCode = false
+    var openFenceLength = 0
 
     for line in content.split(separator: "\n", omittingEmptySubsequences: false) {
         let line = String(line)
-        if !inCode, line.hasPrefix("```") {
+        let fence = markdownFence(line[...])
+        if openFenceLength == 0, let fence {
             if !textLines.isEmpty {
                 segments.append(.text(textLines.joined(separator: "\n")))
                 textLines = []
             }
-            inCode = true
-            currentLang = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            openFenceLength = fence.length
+            currentLang = fence.info
             codeLines = []
-        } else if inCode, line.hasPrefix("```") {
+        } else if openFenceLength > 0, let fence,
+                  fence.length >= openFenceLength, fence.info.isEmpty {
             segments.append(.code(lang: currentLang, code: codeLines.joined(separator: "\n")))
-            inCode = false
+            openFenceLength = 0
             currentLang = ""
             codeLines = []
-        } else if inCode {
+        } else if openFenceLength > 0 {
             codeLines.append(line)
         } else {
             textLines.append(line)
         }
     }
-    if inCode {
+    if openFenceLength > 0 {
         segments.append(.code(lang: currentLang, code: codeLines.joined(separator: "\n")))
     } else if !textLines.isEmpty {
         segments.append(.text(textLines.joined(separator: "\n")))
@@ -139,31 +162,61 @@ enum MarkdownProseBlock: Equatable {
 /// and should not inherit the answer's body typography. Keep this conservative:
 /// unknown lines stay normal paragraphs.
 private func isSystemNoticeLine(_ text: String) -> Bool {
-    let lowered = text.lowercased()
-    if lowered.contains("模型已从") || lowered.contains("model changed") {
+    let trimmed = text.trimmingCharacters(in: .whitespaces)
+    // Model-change notices are emitted verbatim as a whole line. Anchoring to
+    // the start prevents an ordinary reply that mentions "model changed"
+    // mid-sentence from being swallowed.
+    if trimmed.hasPrefix("模型已从") || trimmed.lowercased().hasPrefix("model changed") {
         return true
     }
-    let markers = [
-        "recalled ",
-        "remembered ",
-        "loaded skill ",
-        "using skill ",
-        "reading ",
-        "searching ",
-        "fetched ",
-    ]
-    guard markers.contains(where: { lowered.contains($0) }) else { return false }
+    // Every other notice carries a decorative prefix. Requiring it is what
+    // keeps prose such as "When searching for files (e.g. in Sources)…" and
+    // code lines such as `print("reading config (debug)")` intact.
+    //
+    // `# ` is ordinary Markdown H1 syntax, so it only qualifies for the
+    // memory/skill notices that actually use it. Matching the generic verbs
+    // under `# ` deleted real headings — "# Reading files (quick start)" and
+    // "# Searching (regex)" vanished from the answer, the copy buffer and the
+    // Markdown export.
+    let memoryMarkers = ["recalled ", "remembered ", "loaded skill ", "using skill "]
+    let genericMarkers = ["reading ", "searching ", "fetched "]
+
+    let body: String
+    let markers: [String]
+    if trimmed.hasPrefix("💡 ") {
+        body = String(trimmed.dropFirst("💡 ".count))
+        markers = memoryMarkers + genericMarkers
+    } else if trimmed.hasPrefix("# ") {
+        body = String(trimmed.dropFirst(2))
+        markers = memoryMarkers
+    } else {
+        return false
+    }
+    let lowered = body.lowercased()
+    guard markers.contains(where: { lowered.hasPrefix($0) }) else { return false }
     return lowered.contains("(") && lowered.contains(")")
 }
 
 /// Drops bookkeeping lines such as "💡 Recalled … (project)" while keeping
-/// the real answer that follows them in the same text part.
+/// the real answer that follows them in the same text part. Fenced code is
+/// traversed with the same rule as `parseMarkdownSegments` and never filtered:
+/// a code sample may legitimately contain a line that looks like a notice.
 func removingSystemNoticeLines(_ text: String) -> String {
-    text
-        .split(separator: "\n", omittingEmptySubsequences: false)
-        .filter { !isSystemNoticeLine(String($0.trimmingCharacters(in: .whitespaces))) }
-        .joined(separator: "\n")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+    var inCode = false
+    var kept: [String] = []
+    for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        let line = String(rawLine)
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("```") {
+            inCode.toggle()
+            kept.append(line)
+            continue
+        }
+        if inCode || !isSystemNoticeLine(trimmed) {
+            kept.append(line)
+        }
+    }
+    return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 /// Cheap pre-test for `visiblePartText`: true only when the text could hold a
@@ -172,20 +225,11 @@ func removingSystemNoticeLines(_ text: String) -> String {
 /// streaming frame for every visible bubble. Most replies contain no notice at
 /// all, so this rejects them with a couple of substring scans.
 private func mayContainSystemNotice(_ text: String) -> Bool {
-    if text.contains("模型已从") { return true }
-    // Every remaining marker also needs a parenthesised detail on its line,
-    // so a reply with no parentheses at all can only be the model-change
-    // notice, which has no such requirement.
-    guard text.contains("("), text.contains(")") else {
-        return text.range(of: "model changed", options: .caseInsensitive) != nil
+    if text.contains("模型已从") || text.localizedCaseInsensitiveContains("model changed") {
+        return true
     }
-    // One lowercased copy instead of eight case-insensitive range searches.
-    let lowered = text.lowercased()
-    if lowered.contains("model changed") { return true }
-    for marker in ["recalled ", "remembered ", "loaded skill ", "using skill ", "reading ", "searching ", "fetched "] {
-        if lowered.contains(marker) { return true }
-    }
-    return false
+    // A marked notice always starts with one of these decorative prefixes.
+    return text.contains("💡") || text.contains("# ")
 }
 
 /// Only assistant output carries model bookkeeping lines. User prompts are
@@ -213,7 +257,15 @@ func systemNoticeText(_ text: String) -> String {
 }
 
 func isModelChangeNotice(_ text: String) -> Bool {
-    text.contains("模型已从") || text.localizedCaseInsensitiveContains("model changed")
+    let trimmed = text.trimmingCharacters(in: .whitespaces)
+    return trimmed.hasPrefix("模型已从") || trimmed.lowercased().hasPrefix("model changed")
+}
+
+/// Test hook exposing the notice-line classifier without going through the
+/// full string pipeline. The classifier is private because callers should use
+/// `visiblePartText` / `removingSystemNoticeLines`.
+func isSystemNoticeLineForTesting(_ text: String) -> Bool {
+    isSystemNoticeLine(text)
 }
 
 /// Splits prose into headings, lists, quotes, and paragraphs. Inline styling
@@ -435,7 +487,7 @@ private struct MarkdownProseView: View {
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
         ) else { return nil }
-        styleInlineCode(&attributed)
+        styleInlineCode(&attributed, size: size)
         if MarkdownCache.isCacheable(text) {
             MarkdownCache.inline.setObject(
                 CachedBox(attributed), forKey: key,
@@ -448,21 +500,25 @@ private struct MarkdownProseView: View {
     /// Codex-like inline richness: backticked tokens render on a subtle chip
     /// tint with monospaced digits — file names, flags, and code refs pop out
     /// of prose without switching to a full code block.
-    private func styleInlineCode(_ attributed: inout AttributedString) {
+    ///
+    /// `size` is the surrounding text size (body *or* heading). Using the
+    /// body size here made inline code and bold inside an H2 render smaller
+    /// than the heading it belongs to.
+    private func styleInlineCode(_ attributed: inout AttributedString, size: CGFloat) {
         var styled = AttributedString()
         let runs = Array(attributed.runs)
         for run in runs {
             let range = run.range
             var chunk = AttributedString(attributed[range])
             if run.inlinePresentationIntent?.contains(.code) == true {
-                chunk.font = .system(size: bodySize - 1.5, weight: .medium, design: .monospaced)
+                chunk.font = .system(size: size - 1.5, weight: .medium, design: .monospaced)
                 chunk.foregroundColor = .accentColor
                 chunk.backgroundColor = Color.accentColor.opacity(0.10)
             } else if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
-                chunk.font = .system(size: bodySize, weight: .bold)
+                chunk.font = .system(size: size, weight: .bold)
                 chunk.foregroundColor = .primary
             } else if run.inlinePresentationIntent?.contains(.emphasized) == true {
-                chunk.font = .system(size: bodySize, weight: .regular, design: .serif)
+                chunk.font = .system(size: size, weight: .regular, design: .serif)
                 chunk.foregroundColor = .secondary
             }
             styled.append(chunk)

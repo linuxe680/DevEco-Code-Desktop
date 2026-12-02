@@ -61,6 +61,9 @@ final class ProviderStore: ObservableObject {
     /// invalidate only loads that started before the mutation; the refresh
     /// they issue themselves must be allowed to repaint the new server state.
     private var loadGenerationAtLastConnect = 0
+    /// Identity of the in-flight `loadTask`. `load()` bumps `loadGeneration`
+    /// itself, so the task cannot recognise itself by that counter.
+    private var loadTaskID: UUID?
 
     private func rebuildModelLookup() {
         fuzzyNameCache.removeAll()
@@ -147,6 +150,9 @@ final class ProviderStore: ObservableObject {
     private var loadTask: Task<Void, Never>?
 
     private func rebuildServerModelLookup() {
+        // Model names can disappear or become duplicated; stale fuzzy hits
+        // would keep returning a name for a deleted model.
+        fuzzyNameCache.removeAll()
         var lookup: [String: ServerModel] = [:]
         lookup.reserveCapacity(serverModels.count)
         for model in serverModels {
@@ -211,9 +217,17 @@ final class ProviderStore: ObservableObject {
         connectionGeneration &+= 1
         loadGeneration &+= 1
         loadGenerationAtLastConnect = loadGeneration
+        // `load()` bumps `loadGeneration` on entry, so the counter captured
+        // here never matched again and `loadTask` was never cleared. Every
+        // later connect() to the same URL then saw a non-nil task and returned
+        // early, silently skipping the reconnect. Track the task by identity.
+        let taskID = UUID()
+        loadTaskID = taskID
         loadTask = Task { [weak self] in
             await self?.load()
-            self?.loadTask = nil
+            guard let self, self.loadTaskID == taskID else { return }
+            self.loadTask = nil
+            self.loadTaskID = nil
         }
     }
 
@@ -224,6 +238,7 @@ final class ProviderStore: ObservableObject {
         loadGenerationAtLastConnect = loadGeneration
         loadTask?.cancel()
         loadTask = nil
+        loadTaskID = nil
         providers = []
         catalog = []
         rawConfig = [:]

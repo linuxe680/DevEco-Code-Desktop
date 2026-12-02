@@ -9,6 +9,11 @@ final class ProjectPathTests: XCTestCase {
         XCTAssertEqual(resolved.path, "/tmp/demo-project/src/main.swift")
     }
 
+    func testTildePathExpandsToHome() {
+        let resolved = resolveProjectPath("~/.config/deveco", projectDirectory: project)
+        XCTAssertEqual(resolved.path, NSHomeDirectory() + "/.config/deveco")
+    }
+
     func testAbsolutePathIsKeptVerbatim() {
         let resolved = resolveProjectPath("/etc/hosts", projectDirectory: project)
         XCTAssertEqual(resolved.path, "/etc/hosts")

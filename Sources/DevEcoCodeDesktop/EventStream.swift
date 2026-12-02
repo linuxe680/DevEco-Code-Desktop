@@ -249,15 +249,30 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     private func handleFrame(_ data: Data) {
         guard let frame = String(data: data, encoding: .utf8) else { return }
         var payloads: [String] = []
+        var eventName: String?
         for rawLine in frame.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(rawLine).trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("data:") {
                 payloads.append(String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces))
+            } else if line.hasPrefix("event:"), eventName == nil {
+                let name = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { eventName = name }
             }
         }
         guard !payloads.isEmpty else { return }
         // SSE allows one event to span several `data:` lines; join them.
-        let payload = payloads.joined(separator: "\n")
+        var payload = payloads.joined(separator: "\n")
+        // Servers sometimes announce the type only in the SSE `event:` field
+        // and send a bare JSON object in `data:`. Preserve that type instead of
+        // counting a valid frame as a schema regression.
+        if let eventName, let jsonData = payload.data(using: .utf8),
+           var object = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any],
+           object["type"] == nil {
+            object["type"] = eventName
+            if let merged = try? JSONSerialization.data(withJSONObject: object) {
+                payload = String(decoding: merged, as: UTF8.self)
+            }
+        }
         guard let json = payload.data(using: .utf8),
               let event = try? JSONDecoder.deveco.decode(DevEvent.self, from: json) else {
             consecutiveDecodeFailures += 1

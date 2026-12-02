@@ -65,6 +65,8 @@ struct ProviderEditorView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
                                     TextField("Model ID", text: $model.id)
+                                        .disabled(!isNew)
+                                        .help(isNew ? "" : NSLocalizedString("Model ID cannot be changed after creation.", comment: ""))
                                     TextField("Display name", text: $model.name)
                                     Button(role: .destructive) {
                                         provider.models.removeAll { $0.id == model.id }

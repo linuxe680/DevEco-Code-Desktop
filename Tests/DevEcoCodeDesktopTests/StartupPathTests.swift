@@ -98,6 +98,43 @@ final class StartupPathTests: XCTestCase {
         XCTAssertEqual(first.environment["PWD"], second.environment["PWD"])
     }
 
+    /// nvm directories start with `v`, not `node-v`. A lexicographic sort also
+    /// put v9 ahead of v20, so both the prefix and the ordering need fixing.
+    func testVersionedBinaryCandidatesPreferHighestNode() throws {
+        let home = supportDirectory.path
+        let nvm = home + "/.nvm/versions/node"
+        for version in ["v9.11.0", "v20.11.0", "v18.20.0"] {
+            let bin = nvm + "/\(version)/bin"
+            try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: bin + "/node", contents: nil)
+        }
+        let opt = home + "/opt/node-v22.0.0/bin"
+        try FileManager.default.createDirectory(atPath: opt, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: opt + "/node", contents: nil)
+
+        let candidates = ServerManager.versionedBinaryCandidates(
+            home: home, binary: "node", optPrefix: "node-v", nvmPrefix: "v"
+        )
+        XCTAssertEqual(candidates.prefix(2), [
+            opt + "/node",
+            nvm + "/v20.11.0/bin/node",
+        ])
+    }
+
+    /// fnm nests each installation under `installation/bin`; the candidate
+    /// generator must not assume nvm's flat `bin` layout for every manager.
+    func testVersionedBinaryCandidatesHandleFnmLayout() throws {
+        let home = supportDirectory.path
+        let bin = home + "/.fnm/node-versions/v20.11.0/installation/bin"
+        try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: bin + "/deveco", contents: nil)
+
+        let candidates = ServerManager.versionedBinaryCandidates(
+            home: home, binary: "deveco", optPrefix: "node-v", nvmPrefix: "v"
+        )
+        XCTAssertEqual(candidates, [bin + "/deveco"])
+    }
+
     /// The support directory is resolved once and reused; every log chunk and
     /// launch-path lookup goes through it.
     func testSupportDirectoryIsStableAndExists() {

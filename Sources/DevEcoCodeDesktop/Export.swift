@@ -66,10 +66,30 @@ enum TranscriptExporter {
 
     private static func escapeMarkdown(_ text: String) -> String {
         var escaped = text.replacingOccurrences(of: "\\", with: "\\\\")
-        for marker in ["`", "*", "_", "[", "]", "#", "<", ">"] {
+        for marker in ["`", "*", "_", "[", "]", "#", "<", ">", "~", "|"] {
             escaped = escaped.replacingOccurrences(of: marker, with: "\\\(marker)")
         }
-        return escaped
+        // A leading list marker would be parsed as structure on export.
+        let lines = escaped.split(separator: "\n", omittingEmptySubsequences: false)
+        return lines.map { line in
+            var result = String(line)
+            let trimmed = result.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("+ ") ||
+               trimmed.hasPrefix("* ") || isNumberedListItem(trimmed) {
+                // Take the leading whitespace directly. Deriving it from
+                // `count - trimmed.count` also counted *trailing* whitespace,
+                // so a list item with a trailing space got the escape
+                // backslash inserted a few characters too far to the right.
+                let indent = String(result.prefix(while: { $0 == " " || $0 == "\t" }))
+                result = indent + "\\" + trimmed
+            }
+            return result
+        }.joined(separator: "\n")
+    }
+
+    private static func isNumberedListItem(_ text: String) -> Bool {
+        let digits = text.prefix(while: { $0.isNumber })
+        return !digits.isEmpty && text.dropFirst(digits.count).hasPrefix(". ")
     }
 
     private static func inlineCode(_ text: String) -> String {
@@ -104,10 +124,16 @@ enum TranscriptExporter {
             }
         case "reasoning":
             guard !part.isInjected else { return }
-            if let text = part.text, !text.isEmpty {
+            // Reasoning shares the same bookkeeping-line filtering as visible
+            // text, and raw HTML would let the model close <details> early.
+            let visible = part.text.map { visiblePartText($0, useMarkdown: false) } ?? ""
+            if !visible.isEmpty {
+                let safe = visible.replacingOccurrences(
+                    of: "</details>", with: "&lt;/details&gt;", options: .caseInsensitive
+                )
                 lines.append("<details><summary>\(NSLocalizedString("Thinking", comment: "export section"))</summary>")
                 lines.append("")
-                lines.append(text)
+                lines.append(safe)
                 lines.append("")
                 lines.append("</details>")
                 lines.append("")

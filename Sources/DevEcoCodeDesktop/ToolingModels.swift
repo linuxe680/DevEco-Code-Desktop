@@ -98,6 +98,16 @@ struct VcsStatus: Decodable, Identifiable, Equatable {
     let deletions: Double
     let status: String
 
+    enum CodingKeys: String, CodingKey { case file, additions, deletions, status }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        file = try container.decode(String.self, forKey: .file)
+        additions = try container.decodeIfPresent(Double.self, forKey: .additions) ?? 0
+        deletions = try container.decodeIfPresent(Double.self, forKey: .deletions) ?? 0
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+    }
+
     var id: String { file }
 }
 
@@ -119,6 +129,15 @@ struct FileSystemEntry: Decodable, Identifiable, Equatable {
     let path: String
     let type: String
     let mime: String
+
+    enum CodingKeys: String, CodingKey { case path, type, mime }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decode(String.self, forKey: .path)
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "file"
+        mime = try container.decodeIfPresent(String.self, forKey: .mime) ?? ""
+    }
 
     var id: String { path }
     var isDirectory: Bool { type == "directory" }

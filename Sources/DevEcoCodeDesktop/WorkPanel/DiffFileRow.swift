@@ -9,38 +9,36 @@ struct DiffFileRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { onToggle() } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: statusIcon)
-                        .foregroundStyle(statusColor)
-                        .font(.caption.weight(.bold))
-                    Text((diff.file as NSString).lastPathComponent)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    Text("+\(Int(diff.additions ?? 0))")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                    Text("-\(Int(diff.deletions ?? 0))")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                    if let onOpenFile {
-                        Button(action: onOpenFile) {
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(NSLocalizedString("Open in project", comment: ""))
+            HStack(spacing: 8) {
+                Image(systemName: statusIcon)
+                    .foregroundStyle(statusColor)
+                    .font(.caption.weight(.bold))
+                Text((diff.file as NSString).lastPathComponent)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Text("+\(Int(diff.additions ?? 0))")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+                Text("-\(Int(diff.deletions ?? 0))")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                if let onOpenFile {
+                    Button(action: onOpenFile) {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .help(NSLocalizedString("Open in project", comment: ""))
                 }
-                .contentShape(Rectangle())
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .onTapGesture { onToggle() }
             .padding(10)
             .help(diff.file)
 

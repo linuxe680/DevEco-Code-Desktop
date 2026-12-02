@@ -99,6 +99,18 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(tokens.contextUsed, 4800)
     }
 
+    func testMessageTokensContextDoesNotOverstateWhenOutputMissing() throws {
+        let json = #"{"total":5000}"#
+        let tokens = try JSONDecoder.deveco.decode(MessageTokens.self, from: Data(json.utf8))
+        XCTAssertEqual(tokens.contextUsed, 0)
+    }
+
+    func testMessageTokensContextDeductsCacheWrites() throws {
+        let json = #"{"total":5000,"output":120,"cache":{"write":200}}"#
+        let tokens = try JSONDecoder.deveco.decode(MessageTokens.self, from: Data(json.utf8))
+        XCTAssertEqual(tokens.contextUsed, 4680)
+    }
+
     func testSessionArchivedFlag() throws {
         let json = #"{"id":"s1","title":"t","directory":"/tmp/p","time":{"created":1700000000000,"updated":1700000001000,"archived":1730000000000}}"#
         let session = try JSONDecoder.deveco.decode(Session.self, from: Data(json.utf8))
@@ -131,6 +143,24 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(
             segments,
             [.text("text"), .code(lang: "bash", code: "echo hi")]
+        )
+    }
+
+    func testMarkdownFenceHonorsIndentAndLongerClosingFence() {
+        let content = """
+        介绍
+          ```swift
+          print("nested ``` here")
+          ````
+        后面
+        """
+        XCTAssertEqual(
+            parseMarkdownSegments(content),
+            [
+                .text("介绍"),
+                .code(lang: "swift", code: "  print(\"nested ``` here\")"),
+                .text("后面"),
+            ]
         )
     }
 
@@ -167,6 +197,7 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(formatChatDuration(milliseconds: 850), "0.85s")
         XCTAssertEqual(formatChatDuration(milliseconds: 12_400), "12.4s")
         XCTAssertEqual(formatChatDuration(milliseconds: 65_000), "1m 05s")
+        XCTAssertEqual(formatChatDuration(milliseconds: 119_600), "2m 00s")
         XCTAssertEqual(prettyModelName("Hy4 flash (hy4flash) · WorkBuddy"), "Hy4 flash · WorkBuddy")
         XCTAssertEqual(prettyModelName("DeepSeek-V4.1-Flash · Trae CN"), "DeepSeek-V4.1-Flash · Trae CN")
     }
@@ -231,7 +262,9 @@ final class ModelTests: XCTestCase {
     func testUserPromptIsNeverTreatedAsSystemNotice() {
         let prompt = "searching for the crash (in Sources)"
         XCTAssertEqual(visiblePartText(prompt, useMarkdown: false), prompt)
-        XCTAssertEqual(removingSystemNoticeLines(prompt), "")
+        // The raw filter used to swallow this line because it matched a marker
+        // mid-line. A notice requires a decorative prefix at the start.
+        XCTAssertEqual(removingSystemNoticeLines(prompt), prompt)
     }
 
     func testTokenMetadataDistinguishesGeneratedFromContext() {

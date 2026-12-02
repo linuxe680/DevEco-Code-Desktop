@@ -314,4 +314,58 @@ final class HotPathCacheTests: XCTestCase {
         let text = "I am searching for the bug"
         XCTAssertEqual(visiblePartText(text, useMarkdown: true), text)
     }
+
+    /// A normal prose sentence containing a marker and parentheses must never
+    /// be treated as a system notice just because the marker is mid-line.
+    func testAssistantProseWithMarkerAndParenthesesSurvives() {
+        let text = "When searching for files (e.g. in Sources), use ripgrep."
+        XCTAssertFalse(isSystemNoticeLineForTesting(text))
+        XCTAssertEqual(visiblePartText(text, useMarkdown: true), text)
+    }
+
+    /// Fenced code is parsed after notice stripping today; filtering must
+    /// therefore skip fences or it silently deletes legitimate source lines.
+    func testCodeBlockLinesThatLookLikeNoticesSurvive() {
+        let text = """
+        💡 Recalled memory (project)
+        Here is the helper:
+
+        ```swift
+        print("reading config (debug)")
+        // searching for files (in Sources)
+        ```
+
+        Done.
+        """
+        let visible = visiblePartText(text, useMarkdown: true)
+        XCTAssertFalse(visible.contains("💡 Recalled"))
+        XCTAssertTrue(visible.contains("print(\"reading config (debug)\")"))
+        XCTAssertTrue(visible.contains("// searching for files (in Sources)"))
+        XCTAssertTrue(visible.contains("Here is the helper:"))
+        XCTAssertTrue(visible.contains("Done."))
+    }
+
+    /// Only a real notice prefix qualifies — without one, even a perfect
+    /// marker + parentheses match is ordinary prose.
+    func testNoticeRequiresDecorativePrefix() {
+        XCTAssertFalse(isSystemNoticeLineForTesting("Recalled memory (project)"))
+        XCTAssertFalse(isSystemNoticeLineForTesting("reading config (debug)"))
+        XCTAssertTrue(isSystemNoticeLineForTesting("💡 Recalled memory (project)"))
+        XCTAssertTrue(isSystemNoticeLineForTesting("Model changed from A to B."))
+        XCTAssertFalse(isSystemNoticeLineForTesting("The model changed behavior (in practice)."))
+    }
+
+    /// The highlighter cache must be bounded: a streaming code block emits one
+    /// new snapshot per delta and used to pin every prefix indefinitely.
+    func testHighlighterCacheIsBounded() {
+        let config = CodeHighlighter.cacheConfigurationForTesting()
+        XCTAssertGreaterThan(config.count, 0)
+        XCTAssertGreaterThan(config.cost, 0)
+        XCTAssertLessThanOrEqual(config.count, 128)
+        XCTAssertLessThanOrEqual(config.cost, 16 * 1024 * 1024)
+
+        let code = String(repeating: "let x = 1\n", count: 4000)
+        let attributed = CodeHighlighter.highlight(code, language: "swift")
+        XCTAssertEqual(String(attributed.characters), code)
+    }
 }

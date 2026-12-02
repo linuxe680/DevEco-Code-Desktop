@@ -60,6 +60,27 @@ struct MessageBubble: View {
         .joined(separator: "\n\n")
     }
 
+    /// Markdown-preserving copy: keeps fenced code and reasoning sections so
+    /// pasting into another tool retains the answer's structure.
+    private var messageMarkdown: String {
+        message.parts.compactMap { part -> String? in
+            guard !part.isInjected else { return nil }
+            if part.type == "file" {
+                let name = part.filename?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let url = part.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return [name, url].filter { !$0.isEmpty }.joined(separator: " — ")
+            }
+            if part.type == "reasoning", let text = part.text, !text.isEmpty {
+                return "<details><summary>\(NSLocalizedString("Thinking", comment: ""))</summary>\n\n\(text)\n\n</details>"
+            }
+            guard let text = part.text else { return nil }
+            let cleaned = visiblePartText(text, useMarkdown: !isUser)
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        .filter { !$0.isEmpty }
+        .joined(separator: "\n\n")
+    }
+
     private var isUser: Bool { message.info.role == "user" }
 
     /// Whether this row has anything to draw. Bookkeeping-only messages
@@ -104,11 +125,18 @@ struct MessageBubble: View {
         let hasTrace = message.parts.contains {
             !$0.isInjected && ["step", "subtask", "task"].contains($0.type)
         }
+        // Reasoning parts are drawn as a collapsed thinking card even when
+        // decorations are suppressed (search mode). Counting them here avoids
+        // a ghost row for a message that matched only on reasoning text.
+        let hasReasoning = message.parts.contains {
+            !$0.isInjected && $0.type == "reasoning" && ($0.text?.isEmpty == false)
+        }
         return hasText
             || aggregatedThinking?.isEmpty == false
             || groupedTools?.isEmpty == false
             || hasInlineTool
             || hasTrace
+            || hasReasoning
             // A file part is visible even when the server omits `filename`
             // (some pasted images arrive without one). Requiring a name hid
             // the whole user message, chip included.
@@ -460,13 +488,10 @@ struct MessageBubble: View {
     }
 
     private func copyMessage(asMarkdown: Bool) {
-        guard !messageText.isEmpty else { return }
+        let text = asMarkdown ? messageMarkdown : messageText
+        guard !text.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        if asMarkdown {
-            NSPasteboard.general.setString(messageText, forType: .string)
-        } else {
-            NSPasteboard.general.setString(messageText, forType: .string)
-        }
+        NSPasteboard.general.setString(text, forType: .string)
         copied = true
         copyResetTask?.cancel()
         copyResetTask = Task { @MainActor in

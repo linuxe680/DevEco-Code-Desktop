@@ -139,7 +139,7 @@ struct AppChromeControls: View {
                 "sidebar.left",
                 help: NSLocalizedString("Toggle Sidebar (⌘B)", comment: "")
             ) {
-                NotificationCenter.default.post(name: .toggleSidebar, object: nil)
+                NotificationCenter.postToKeyWindow(.toggleSidebar)
             }
 
             Menu {
@@ -232,7 +232,7 @@ struct TranscriptToolbarActions: View {
             Menu {
                 Section {
                     Button {
-                        NotificationCenter.default.post(name: .openConversationSearch, object: nil)
+                        NotificationCenter.postToKeyWindow(.openConversationSearch)
                     } label: {
                         Label(NSLocalizedString("Search in conversation (⌘F)", comment: ""), systemImage: "magnifyingglass")
                     }

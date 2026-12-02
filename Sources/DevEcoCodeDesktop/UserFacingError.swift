@@ -74,11 +74,11 @@ enum UserFacingError {
                 comment: "Friendly network error"
             )
         default:
-            let raw = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            if raw.isEmpty {
-                return FailureKind.classify(raw).label
-            }
-            return raw
+            // Other NSError domains can still carry a Cocoa file-format or
+            // transport description in NSLocalizedDescriptionKey. Routing the
+            // default branch through `sanitize` closes the bypass that made
+            // every other branch's cleaning pointless.
+            return sanitize(error.localizedDescription)
         }
     }
 }

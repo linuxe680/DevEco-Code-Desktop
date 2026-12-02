@@ -431,6 +431,31 @@ final class SessionIsolationTests: XCTestCase {
         )
     }
 
+    /// A replayed `permission.asked` after "allow once" must not resurrect the
+    /// card or fire a second notification.
+    func testReplayedPermissionAskHonorsTombstone() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        let eventJSON = #"{"type":"permission.asked","properties":{"id":"p_replay","sessionID":"s1","permission":"bash","patterns":["x"]}}"#
+        store.handle(try event(eventJSON))
+        XCTAssertEqual(store.pendingPermissions.count, 1)
+
+        // The server's reply echo records the tombstone (same as the optimistic
+        // "once" path when a server is connected).
+        store.handle(try event(
+            #"{"type":"permission.replied","properties":{"requestID":"p_replay","sessionID":"s1"}}"#
+        ))
+        XCTAssertTrue(store.isPermissionReplyDismissedForTesting("p_replay"))
+
+        store.handle(try event(eventJSON))
+        XCTAssertTrue(store.pendingPermissions.isEmpty)
+
+        // The tombstone must survive the first replay. Consuming it there let
+        // the second replayed frame resurrect the card.
+        store.handle(try event(eventJSON))
+        XCTAssertTrue(store.pendingPermissions.isEmpty)
+    }
+
     /// A failed reply must not leave the answered card hidden behind the
     /// tombstone; the user needs a retry target.
     func testFailedQuestionReplyRestoresCardAndDraft() async throws {
@@ -685,11 +710,25 @@ final class SessionIsolationTests: XCTestCase {
         store.draft = "half-written prompt"
         store.forgetVanishedSessionForTesting("ses_gone")
 
-        store.send()
+        let submitted = store.send()
 
+        XCTAssertFalse(submitted, "a blocked send must not arm the composer's send-in-flight guard")
         XCTAssertEqual(store.draft, "half-written prompt")
         XCTAssertNotNil(store.errorMessage)
         XCTAssertTrue(store.isSessionDeletedForTesting("ses_gone") == false)
+    }
+
+    func testSendWhileDisconnectedReportsBlocked() {
+        let store = SessionStore()
+        store.sessions = [
+            Session(id: "s1", title: "one", directory: nil, time: nil, revert: nil)
+        ]
+        store.select("s1")
+        store.draft = "keep this"
+
+        XCTAssertFalse(store.send())
+        XCTAssertEqual(store.draft, "keep this")
+        XCTAssertNotNil(store.errorMessage)
     }
 
     /// `forgetVanishedSession` blanks the transcript. When the row comes back
@@ -782,6 +821,33 @@ final class SessionIsolationTests: XCTestCase {
 
         XCTAssertEqual(store.messages.map(\.id), ["m_visible"])
         XCTAssertEqual(store.messageCacheEntryCountForTesting(), 1)
+    }
+
+    /// A `part.updated` that lands between the server's snapshot read and the
+    /// response assignment creates a complete local part whose deltas were
+    /// already consumed. The snapshot must not overwrite it.
+    func testSnapshotPreservesLocallyCreatedPart() {
+        let store = SessionStore()
+        store.selectedSessionID = "s_stream"
+        store.messages = [
+            MessageRecord(
+                info: MessageInfo(id: "m1", role: "assistant"),
+                parts: [Part(id: "p_local", type: "text", text: "streamed text")]
+            )
+        ]
+        let snapshot = [
+            MessageRecord(
+                info: MessageInfo(id: "m1", role: "assistant"),
+                parts: [Part(id: "p_saved", type: "text", text: "saved text")]
+            )
+        ]
+
+        store.applyMessageSnapshotForTesting(snapshot, sessionID: "s_stream")
+
+        let parts = store.messages.first?.parts ?? []
+        XCTAssertEqual(parts.map(\.id), ["p_saved", "p_local"])
+        XCTAssertEqual(parts.first(where: { $0.id == "p_local" })?.text, "streamed text")
+        XCTAssertEqual(parts.first(where: { $0.id == "p_saved" })?.text, "saved text")
     }
 
     // MARK: - Published compacting flag

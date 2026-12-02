@@ -519,16 +519,16 @@ private struct ServerSettingsPane: View {
                             let report = await server.diagnosticsReport()
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(report, forType: .string)
-                        }
-                        diagnosticsCopied = true
-                        // The pane can be dismissed while the badge is still
-                        // showing; a detached timer would then write state on
-                        // a view that no longer exists.
-                        diagnosticsResetTask?.cancel()
-                        diagnosticsResetTask = Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 1_600_000_000)
-                            guard !Task.isCancelled else { return }
-                            diagnosticsCopied = false
+                            diagnosticsCopied = true
+                            // The pane can be dismissed while the badge is
+                            // still showing; a detached timer would then write
+                            // state on a view that no longer exists.
+                            diagnosticsResetTask?.cancel()
+                            diagnosticsResetTask = Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                                guard !Task.isCancelled else { return }
+                                diagnosticsCopied = false
+                            }
                         }
                     }
                     if diagnosticsCopied {
@@ -606,11 +606,16 @@ private struct ServerSettingsPane: View {
                 // A newer resolution (or a path the user just typed) wins for
                 // display, but a pending completion still runs: its caller is
                 // waiting on a path (e.g. an in-flight CLI update).
-                if resolveID == id {
+                let isCurrent = resolveID == id
+                if isCurrent {
                     resolvedPath = devecoPath
                     resolvedNodePath = nodePath
                 }
-                completion?(devecoPath)
+                // A completion that drives a side effect (CLI update) must not
+                // act on a path superseded by a newer auto-detection.
+                if isCurrent || completion == nil {
+                    completion?(devecoPath)
+                }
             }
         }
     }

@@ -368,8 +368,11 @@ struct MessageTokens: Codable {
     var contextUsed: Double {
         let prompt = (input ?? 0) + (cache?.read ?? 0)
         if prompt > 0 { return prompt }
-        guard let total, let output else { return total ?? 0 }
-        return max(0, total - output - (reasoning ?? 0))
+        // The spend counter only yields a safe context estimate when both
+        // total and output are present; a missing output would make the
+        // subtraction return the whole (inflated) total.
+        guard let total, let output else { return 0 }
+        return max(0, total - output - (reasoning ?? 0) - (cache?.write ?? 0))
     }
 }
 
@@ -406,10 +409,13 @@ func formatChatDuration(milliseconds: Double) -> String {
         return NSLocalizedString("<0.01s", comment: "sub-10ms duration")
     }
     if seconds >= 60 {
+        // Round the whole duration first so 119.6s becomes "2m 0s" rather
+        // than independently rounding minutes and seconds to "2m 60s".
+        let rounded = Int(seconds.rounded())
         return String(
-            format: NSLocalizedString("%.0fm %02.0fs", comment: "minutes and seconds"),
-            seconds / 60,
-            seconds.truncatingRemainder(dividingBy: 60)
+            format: NSLocalizedString("%dm %02ds", comment: "minutes and seconds"),
+            rounded / 60,
+            rounded % 60
         )
     }
     if seconds >= 10 {
@@ -719,12 +725,15 @@ struct ToolTrace {
                 .replacingOccurrences(of: "subagent_type:", with: "")
                 .replacingOccurrences(of: type ?? "", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            // Strip the metadata tag from the fields assembled above. Replacing
+            // prompt/result with the remaining whole body would leak unrelated
+            // trace sections into them.
+            let tagText = String(tag)
+            prompt = prompt.replacingOccurrences(of: tagText, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            result = result.replacingOccurrences(of: tagText, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             body.removeSubrange(range)
-            if current == "prompt" {
-                prompt = String(body).trimmingCharacters(in: .whitespacesAndNewlines)
-            } else if current == "result" {
-                result = String(body).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
         }
 
         return ToolTrace(
@@ -755,12 +764,20 @@ struct ProviderEntry: Identifiable, Equatable {
 
     var baseURL: String {
         get { rawOptions["baseURL"]?.stringValue ?? "" }
-        set { rawOptions["baseURL"] = .string(newValue) }
+        set {
+            // An empty field means "use the server default" (catalog templates
+            // omit the key entirely); writing "" would override it.
+            if newValue.isEmpty { rawOptions.removeValue(forKey: "baseURL") }
+            else { rawOptions["baseURL"] = .string(newValue) }
+        }
     }
 
     var apiKey: String {
         get { rawOptions["apiKey"]?.stringValue ?? "" }
-        set { rawOptions["apiKey"] = .string(newValue) }
+        set {
+            if newValue.isEmpty { rawOptions.removeValue(forKey: "apiKey") }
+            else { rawOptions["apiKey"] = .string(newValue) }
+        }
     }
 
     static func parse(id: String, value: JSONValue) -> ProviderEntry? {
@@ -807,6 +824,10 @@ struct ProviderEntry: Identifiable, Equatable {
                     "context": .number(Double(model.context)),
                     "output": .number(Double(model.output)),
                 ])
+            } else {
+                // UI shows "unlimited" for zero; leaving the old limit would
+                // silently keep the previous server-side cap.
+                modelObject.removeValue(forKey: "limit")
             }
             if !model.variants.isEmpty {
                 modelObject["variants"] = .object(
@@ -1024,7 +1045,7 @@ struct PermissionRequest: Identifiable, Decodable {
     let action: String?
 
     var title: String {
-        action ?? permission ?? NSLocalizedString("Permission required", comment: "")
+        tool ?? NSLocalizedString("Permission required", comment: "")
     }
     var detail: String { (patterns ?? []).joined(separator: "\n") }
 

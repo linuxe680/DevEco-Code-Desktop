@@ -136,11 +136,11 @@ struct ChatInput: NSViewRepresentable {
     var onDragHover: (Bool) -> Void
     var onEscape: () -> Void
     var onContentHeight: (CGFloat) -> Void
-    var onSend: () -> Void
+    var onSend: () -> Bool
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var onTextChange: ((String) -> Void)?
-        var onSend: (() -> Void)?
+        var onSend: (() -> Bool)?
         /// Token of the binding value last installed into the text view.
         /// A changed token means code replaced the draft (send / switch /
         /// history / edit), while an unchanged token with a different string
@@ -183,9 +183,13 @@ struct ChatInput: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.delegate = coordinator
-        textView.onSend = {
-            textView.isSendInFlight = true
-            coordinator.onSend?()
+        // `textView` owns `onSend`; capturing it strongly here made the view
+        // retain its own closure, so every composer teardown (session switch,
+        // window close) leaked an NSTextView with its whole text system.
+        textView.onSend = { [weak textView] in
+            let sent = coordinator.onSend?() ?? false
+            textView?.isSendInFlight = sent
+            return sent
         }
         textView.onContentHeight = onContentHeight
         textView.onPasteImage = onPasteImage
@@ -226,6 +230,15 @@ struct ChatInput: NSViewRepresentable {
                 width: width,
                 height: CGFloat.greatestFiniteMagnitude
             )
+            // A narrower column rewraps the draft into more lines. Without a
+            // fresh measurement the SwiftUI `.frame(height:)` keeps the old
+            // value and clips the text (or scrolls it internally) until the
+            // next keystroke happens to report a new height.
+            DispatchQueue.main.async { [weak textView] in
+                guard let textView, let container = textView.textContainer else { return }
+                textView.layoutManager?.ensureLayout(for: container)
+                textView.reportHeight()
+            }
         }
         textView.enterSends = enterSends
         let resolvedFont = NSFont.systemFont(
@@ -278,7 +291,7 @@ struct ChatInput: NSViewRepresentable {
 }
 
 private final class ChatTextView: NSTextView {
-    var onSend: (() -> Void)?
+    var onSend: (() -> Bool)?
     var onHistoryUp: (() -> Void)?
     var onHistoryDown: (() -> Void)?
     var onArrowUp: (() -> Bool)?
@@ -342,7 +355,7 @@ private final class ChatTextView: NSTextView {
             // A visible candidate list wins: Enter completes, a second Enter
             // (popup now closed) sends.
             if onReturn?() != true {
-                onSend?()
+                _ = onSend?()
             }
         } else {
             super.insertNewline(sender)

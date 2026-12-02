@@ -22,8 +22,8 @@ final class APIClient {
     }
 
     func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
-        let data = try await send("GET", url(for: path, query: query), body: nil)
-        return try JSONDecoder.deveco.decode(T.self, from: data)
+        let data = try await getRaw(path, query: query)
+        return try JSONDecoder.deveco.decode(T.self, from: Self.jsonBody(data))
     }
 
     func getRaw(_ path: String, query: [String: String] = [:]) async throws -> Data {
@@ -32,17 +32,17 @@ final class APIClient {
 
     func post<T: Decodable>(_ path: String, body: Data?) async throws -> T {
         let data = try await send("POST", url(for: path, query: [:]), body: body)
-        return try JSONDecoder.deveco.decode(T.self, from: data)
+        return try JSONDecoder.deveco.decode(T.self, from: Self.jsonBody(data))
     }
 
     func post<T: Decodable>(_ path: String, query: [String: String], body: Data?) async throws -> T {
         let data = try await send("POST", url(for: path, query: query), body: body)
-        return try JSONDecoder.deveco.decode(T.self, from: data)
+        return try JSONDecoder.deveco.decode(T.self, from: Self.jsonBody(data))
     }
 
     func patch<T: Decodable>(_ path: String, body: Data?) async throws -> T {
         let data = try await send("PATCH", url(for: path), body: body)
-        return try JSONDecoder.deveco.decode(T.self, from: data)
+        return try JSONDecoder.deveco.decode(T.self, from: Self.jsonBody(data))
     }
 
     func delete(_ path: String) async throws {
@@ -51,12 +51,16 @@ final class APIClient {
 
     func delete<T: Decodable>(_ path: String) async throws -> T {
         let data = try await send("DELETE", url(for: path), body: nil)
-        return try JSONDecoder.deveco.decode(T.self, from: data)
+        return try JSONDecoder.deveco.decode(T.self, from: Self.jsonBody(data))
     }
 
     /// POST whose response body is discarded (unrevert, compact, replies).
     func postNoContent(_ path: String, body: Data? = nil) async throws {
         _ = try await send("POST", url(for: path), body: body)
+    }
+
+    private static func jsonBody(_ data: Data) -> Data {
+        data.isEmpty ? Data("{}".utf8) : data
     }
 
     private func url(for path: String, query: [String: String] = [:]) -> URL {
@@ -114,7 +118,7 @@ final class APIClient {
                     }
                     throw error
                 }
-                return data.isEmpty ? Data("{}".utf8) : data
+                return data
             } catch let urlError as URLError
                 where attempt < maxAttempts && Self.retriableErrorCodes.contains(urlError.code) {
                 lastError = urlError

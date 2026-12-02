@@ -148,8 +148,8 @@ struct WorkPanelReviewView: View {
         return store.diffs.filter { $0.file.localizedCaseInsensitiveContains(query) }
     }
 
-    private var totalAdditions: Int { store.diffs.reduce(0) { $0 + Int($1.additions ?? 0) } }
-    private var totalDeletions: Int { store.diffs.reduce(0) { $0 + Int($1.deletions ?? 0) } }
+    private var totalAdditions: Int { filteredDiffs.reduce(0) { $0 + Int($1.additions ?? 0) } }
+    private var totalDeletions: Int { filteredDiffs.reduce(0) { $0 + Int($1.deletions ?? 0) } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -160,7 +160,7 @@ struct WorkPanelReviewView: View {
                 Text("-\(totalDeletions)")
                     .font(.caption)
                     .foregroundStyle(.red)
-                Text(String(format: NSLocalizedString("Files: %lld", comment: ""), store.diffs.count))
+                Text(String(format: NSLocalizedString("Files: %lld", comment: ""), filteredDiffs.count))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -230,6 +230,7 @@ struct WorkPanelReviewView: View {
                 }
             }
         }
+        .task { await store.loadDiff() }
         .onChange(of: store.selectedSessionID) { _ in
             filterQuery = ""
             expandedFiles = []
@@ -638,6 +639,8 @@ struct WorkPanelContextView: View {
         let symbol: String
         let isImage: Bool
         let urlString: String?
+        /// Diff/file entries carry a plain project path rather than a URL.
+        var isLocalPath = false
         /// `resourceItems` is rebuilt on every render, so a `UUID()` id would
         /// hand SwiftUI a brand-new identity each time and force it to tear
         /// down and rebuild all eight rows. The source string is stable and
@@ -672,7 +675,8 @@ struct WorkPanelContextView: View {
                 detail: diff.file,
                 symbol: "doc.text",
                 isImage: false,
-                urlString: diff.file
+                urlString: diff.file,
+                isLocalPath: true
             ))
         }
         return items
@@ -836,12 +840,18 @@ struct WorkPanelContextView: View {
 
     private func openResource(_ item: ResourceItem) {
         guard let value = item.urlString else { return }
+        if item.isLocalPath {
+            let resolved = resolveProjectPath(value, projectDirectory: server.projectDirectory)
+            guard FileManager.default.fileExists(atPath: resolved.path) else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([resolved])
+            return
+        }
         if value.hasPrefix("data:"), item.isImage {
             guard let comma = value.firstIndex(of: ","),
                   let data = Data(base64Encoded: String(value[value.index(after: comma)...])),
                   let image = NSImage(data: data) else { return }
             let temp = FileManager.default.temporaryDirectory
-                .appendingPathComponent("deveco-resource-\(UUID().uuidString).png")
+                .appendingPathComponent("deveco-resource-\(UUID().uuidString).tiff")
             guard image.tiffRepresentation.flatMap({ try? $0.write(to: temp) }) != nil else { return }
             NSWorkspace.shared.activateFileViewerSelecting([temp])
             return

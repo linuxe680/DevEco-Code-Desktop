@@ -94,6 +94,9 @@ final class ServerManager: ObservableObject {
     private var logHandle: FileHandle?
     private var healthTask: Task<Void, Never>?
     private var startupActivity: NSObjectProtocol?
+    /// Held from `launchServer` entry until immediately before spawning the
+    /// child, so another instance cannot grab the port during log/data setup.
+    private var portReservation: Int32 = -1
     /// Owns stop-then-start sequences (project switch, failed-boot retry).
     private var restartGate = RestartGate()
     /// Guards against two concurrent cold-start plans (the expensive binary /
@@ -178,6 +181,77 @@ final class ServerManager: ObservableObject {
             return
         }
         guard !startupInFlight, !restartGate.inFlight else { return }
+        // When the user asked to keep the server between launches, reusing the
+        // surviving process is the only safe option: booting a second instance
+        // against the same XDG_DATA_HOME risks DB/log corruption. Health is
+        // probed before adoption so a stale PID record falls back to a fresh
+        // launch.
+        if AppSettings.quitBehavior == .keepRunning, let record = Self.readPIDRecord(),
+           Self.isProcessAlive(record.pid),
+           Self.processLooksLikeDeveco(record.pid) {
+            port = record.port
+            state = .starting
+            // Claim the startup slot for the probe: a second start() would
+            // otherwise launch a competing probe, and one of them could fall
+            // through to startFresh() while the other is adopting.
+            startupInFlight = true
+            // Snapshot the generation before the probe yields: a Stop or a
+            // project switch during the health check bumps it, and adopting (or
+            // cold-booting) afterwards would resurrect a server the user just
+            // asked to shut down.
+            let generation = launchGeneration
+            Task { [weak self] in
+                guard let self else { return }
+                let healthy = await self.probeHealth()
+                guard generation == self.launchGeneration, self.state == .starting else {
+                    // teardown() already cleared the flag when it bumped the
+                    // generation; only clear it if this probe still owns the
+                    // launch.
+                    if generation == self.launchGeneration { self.startupInFlight = false }
+                    return
+                }
+                if healthy {
+                    self.startupInFlight = false
+                    // Record the adopted process so Stop can actually kill it
+                    // and a later crash is detected. Without this the UI kept
+                    // reporting `running` for a dead endpoint, and Stop only
+                    // repainted the state while the process kept holding the
+                    // port.
+                    self.adopt(pid: record.pid)
+                    self.markRunning()
+                    return
+                }
+                // The PID was real but the service is no longer answering.
+                // It may simply still be booting or wedged, but it still owns
+                // the data directory: starting a second server on another
+                // port would put two processes on the same XDG_DATA_HOME.
+                // Terminate the stale process first, then boot fresh.
+                let stale = ProcessGroupLauncher.Launched(adopting: record.pid)
+                stale.terminate(gracePeriod: 0)
+                var exited = await Task.detached(priority: .userInitiated) {
+                    stale.waitUntilExit(timeout: 3)
+                }.value
+                if !exited {
+                    stale.forceKill()
+                    exited = await Task.detached(priority: .userInitiated) {
+                        stale.waitUntilExit(timeout: 1)
+                    }.value
+                }
+                guard generation == self.launchGeneration, self.state == .starting else {
+                    if generation == self.launchGeneration { self.startupInFlight = false }
+                    return
+                }
+                self.startupInFlight = false
+                self.startFresh()
+            }
+            return
+        }
+        startFresh()
+    }
+
+    /// Boots a new server process after adoption was not possible.
+    private func startFresh() {
+        guard !startupInFlight, !restartGate.inFlight, serverProcess == nil else { return }
         beginStartupActivity()
         launchGeneration += 1
         let generation = launchGeneration
@@ -254,6 +328,7 @@ final class ServerManager: ObservableObject {
 
     private func launchServer(generation: Int, plan: StartupOutcome) {
         guard generation == launchGeneration, state == .starting else { return }
+        releasePortReservation()
         let executable: URL
         let port: UInt16
         let dataDirectory: URL
@@ -284,6 +359,17 @@ final class ServerManager: ObservableObject {
             endStartupActivity()
             return
         }
+        // Hold a bound socket from here until the child is spawned. The port
+        // was probed in a detached task; another instance could otherwise grab
+        // it during directory setup and the actor hop back to launch.
+        guard let reservation = Self.bindPort(port) else {
+            state = .failed
+            failureReason = .noFreePort
+            errorMessage = NSLocalizedString("No free local port available to start deveco serve.", comment: "")
+            endStartupActivity()
+            return
+        }
+        portReservation = reservation
         self.port = port
 
         // Create and truncate the log only after the plan survived the
@@ -323,9 +409,12 @@ final class ServerManager: ObservableObject {
 
         let launched: ProcessGroupLauncher.Launched
         do {
+            // Release the reservation only now: the child binds this same
+            // port, so it must be free at the moment of spawn.
+            releasePortReservation()
             launched = try ProcessGroupLauncher.launch(config)
             serverProcess = launched
-            Self.writePIDFile(launched.pid)
+            Self.writePIDFile(launched.pid, port: port)
             Log.server.info("deveco serve launched on port \(self.port) (project: \(self.projectDirectory.path, privacy: .public))")
         } catch {
             serverProcess = nil
@@ -377,13 +466,22 @@ final class ServerManager: ObservableObject {
     }
 
     func stop() {
-        guard let launched = teardown() else { return }
+        // Keep the PID record until the group is confirmed gone. Deleting it
+        // up front (as this used to) meant a force-quit inside the 1.5s grace
+        // period left a surviving orphan that `reapOrphanedServer` could no
+        // longer find on the next launch.
+        guard let launched = teardown(clearPIDFile: false) else {
+            Self.clearStalePIDRecord()
+            return
+        }
         // 终止整个进程组（deveco 启动器 + Node 服务），避免孤儿进程占端口。
         launched.terminate()
         // The monitor task is cancelled above, so reap the direct child here;
         // otherwise repeated stop/start cycles accumulate zombies.
         Task.detached(priority: .utility) {
-            launched.waitUntilExit(timeout: 3)
+            if launched.waitUntilExit(timeout: 3) {
+                ServerManager.writePIDFile(nil)
+            }
         }
     }
 
@@ -412,16 +510,24 @@ final class ServerManager: ObservableObject {
     /// Restoring data must not race a still-running server that holds the
     /// data directory open.
     func stopAndWait(timeout: TimeInterval = 5, cancelRestart: Bool = true) async {
-        guard let launched = teardown(cancelRestart: cancelRestart) else { return }
+        // Same rule as `stop()`: the PID record must outlive a failed
+        // termination, otherwise a surviving orphan becomes unreachable.
+        guard let launched = teardown(clearPIDFile: false, cancelRestart: cancelRestart) else {
+            Self.clearStalePIDRecord()
+            return
+        }
         launched.terminate(gracePeriod: 0)
-        let exited = await Task.detached(priority: .userInitiated) {
+        var exited = await Task.detached(priority: .userInitiated) {
             launched.waitUntilExit(timeout: timeout)
         }.value
         if !exited {
-            _ = kill(-launched.pid, SIGKILL)
-            _ = await Task.detached(priority: .userInitiated) {
+            launched.forceKill()
+            exited = await Task.detached(priority: .userInitiated) {
                 launched.waitUntilExit(timeout: 1)
             }.value
+        }
+        if exited {
+            Self.writePIDFile(nil)
         }
     }
 
@@ -430,11 +536,14 @@ final class ServerManager: ObservableObject {
     /// died with the app, and the PID file was already deleted, so the next
     /// launch could not reap the surviving `deveco serve`.
     func stopForTermination(timeout: TimeInterval = 2) {
-        guard let launched = teardown(clearPIDFile: false) else { return }
+        guard let launched = teardown(clearPIDFile: false) else {
+            Self.clearStalePIDRecord()
+            return
+        }
         launched.terminate(gracePeriod: 0)
         var exited = launched.waitUntilExit(timeout: timeout)
         if !exited {
-            _ = kill(-launched.pid, SIGKILL)
+            launched.forceKill()
             exited = launched.waitUntilExit(timeout: 1)
         }
         if exited {
@@ -477,6 +586,31 @@ final class ServerManager: ObservableObject {
         kill(launched.pid, 0) == 0 || errno == EPERM
     }
 
+    nonisolated static func isProcessAlive(_ pid: pid_t) -> Bool {
+        kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// Takes ownership of a `deveco serve` that survived the previous launch.
+    ///
+    /// It is not our child, so `waitpid` cannot observe it — liveness is polled
+    /// instead, and `ProcessGroupLauncher.Launched` signals it by PID rather
+    /// than by process group. Recording it also means Stop can genuinely end
+    /// it instead of only repainting the UI.
+    private func adopt(pid: pid_t) {
+        let launched = ProcessGroupLauncher.Launched(adopting: pid)
+        serverProcess = launched
+        monitorTask?.cancel()
+        monitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard !Self.isProcessAlive(pid) else { continue }
+                await MainActor.run { self.handleTermination(expectedPID: pid) }
+                return
+            }
+        }
+    }
+
     private func waitForHealth(generation: Int) async {
         for _ in 0..<80 {
             guard generation == launchGeneration else { return }
@@ -495,8 +629,8 @@ final class ServerManager: ObservableObject {
             guard generation == launchGeneration, !Task.isCancelled,
                   serverProcess?.pid == launched.pid else { return }
             if healthy, isServerAlive(launched) {
+                // markRunning() already kicks off the single version probe.
                 markRunning()
-                Task { [weak self] in await self?.loadServerVersion() }
                 return
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -758,9 +892,8 @@ final class ServerManager: ObservableObject {
         // lowercased scan decides whether the three regexes are needed at all;
         // ordinary log lines have none of these markers and skip them.
         let lowered = text.lowercased()
-        guard lowered.contains("sk-") || lowered.contains("bearer") || lowered.contains("authorization") else {
-            return text
-        }
+        let markers = ["sk-", "bearer", "authorization", "api-key", "apikey", "password", "secret", "token"]
+        guard markers.contains(where: { lowered.contains($0) }) else { return text }
         var result = text
         // sk-xxx / Bearer xxx 形式的密钥
         result = result.replacingOccurrences(
@@ -775,6 +908,23 @@ final class ServerManager: ObservableObject {
         )
         result = result.replacingOccurrences(
             of: #"(?i)(Authorization\s*[:=]\s*)[^\s,;]+"#,
+            with: "$1***REDACTED***",
+            options: .regularExpression
+        )
+        // Header / env-var / CLI forms: X-API-Key: ..., PASSWORD=...,
+        // mysql -psecret, AWS_SECRET_ACCESS_KEY=...
+        result = result.replacingOccurrences(
+            of: #"(?i)(x-api-key\s*[:=]\s*)[^\s,;]+"#,
+            with: "$1***REDACTED***",
+            options: .regularExpression
+        )
+        result = result.replacingOccurrences(
+            of: #"(?i)([A-Z_]*(SECRET|PASSWORD|TOKEN|API_KEY)[A-Z_]*\s*=\s*)[^\s,;]+"#,
+            with: "$1***REDACTED***",
+            options: .regularExpression
+        )
+        result = result.replacingOccurrences(
+            of: #"(?i)(-p)([^\s]+)"#,
             with: "$1***REDACTED***",
             options: .regularExpression
         )
@@ -977,14 +1127,22 @@ final class ServerManager: ObservableObject {
         }
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = [
+        var candidates = versionedBinaryCandidates(
+            home: home,
+            binary: "deveco",
+            optPrefix: "node-v",
+            nvmPrefix: "v"
+        )
+        candidates.append(contentsOf: [
             "\(home)/.npm-global/bin/deveco",
             "\(home)/.local/bin/deveco",
             "\(home)/bin/deveco",
+            "\(home)/.volta/bin/deveco",
+            "\(home)/Library/pnpm/deveco",
             "/opt/homebrew/bin/deveco",
             "/usr/local/bin/deveco",
             "/usr/bin/deveco",
-        ]
+        ])
         if let match = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
             UserDefaults.standard.set(match, forKey: AppSettings.Keys.devecoPathDetected)
             return URL(fileURLWithPath: match)
@@ -1013,6 +1171,41 @@ final class ServerManager: ObservableObject {
         return URL(fileURLWithPath: path)
     }
 
+    /// Versioned installs use different directory names: `~/opt/node-v20.11.0`,
+    /// `~/.nvm/versions/node/v20.11.0`, `~/.fnm/node-versions/v20.11.0`, and
+    /// Volta shims. String sorting puts `v9` above `v20`, so compare numeric
+    /// components and prefer the newest installed runtime.
+    nonisolated static func versionedBinaryCandidates(
+        home: String,
+        binary: String,
+        optPrefix: String,
+        nvmPrefix: String
+    ) -> [String] {
+        var results: [String] = []
+        let roots: [(path: String, prefix: String, suffix: String)] = [
+            ("\(home)/opt", optPrefix, "bin"),
+            ("\(home)/.nvm/versions/node", nvmPrefix, "bin"),
+            ("\(home)/.fnm/node-versions", nvmPrefix, "installation/bin"),
+        ]
+        for root in roots where !root.prefix.isEmpty {
+            guard let entries = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { continue }
+            let versions = entries
+                .filter { $0.hasPrefix(root.prefix) }
+                .sorted { versionTuple($0, prefix: root.prefix) > versionTuple($1, prefix: root.prefix) }
+            for entry in versions {
+                results.append("\(root.path)/\(entry)/\(root.suffix)/\(binary)")
+            }
+        }
+        return results
+    }
+
+    nonisolated private static func versionTuple(_ entry: String, prefix: String) -> (Int, Int, Int) {
+        let digits = entry.dropFirst(prefix.count).split(separator: ".").map { Int($0) ?? 0 }
+        return (digits.count > 0 ? digits[0] : 0,
+                digits.count > 1 ? digits[1] : 0,
+                digits.count > 2 ? digits[2] : 0)
+    }
+
     /// Directory containing the Node.js runtime deveco needs at runtime.
     /// A manual override and the auto-detected result use separate keys.
     nonisolated static func resolveNodeDirectory() -> String? {
@@ -1027,16 +1220,12 @@ final class ServerManager: ObservableObject {
         }
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var candidateFiles: [String] = []
-
-        // User-local versioned installs: ~/opt/node-v*/bin, ~/.nvm/versions/node/*/bin
-        for base in ["\(home)/opt", "\(home)/.nvm/versions/node"] {
-            if let entries = try? FileManager.default.contentsOfDirectory(atPath: base) {
-                for entry in entries.sorted(by: >) where entry.hasPrefix("node-v") {
-                    candidateFiles.append("\(base)/\(entry)/bin/node")
-                }
-            }
-        }
+        var candidateFiles = versionedBinaryCandidates(
+            home: home,
+            binary: "node",
+            optPrefix: "node-v",
+            nvmPrefix: "v"
+        )
         candidateFiles.append(contentsOf: [
             "\(home)/.local/bin/node",
             "\(home)/.npm-global/bin/node",
@@ -1108,38 +1297,93 @@ final class ServerManager: ObservableObject {
     }
 
     nonisolated private static func isPortFree(_ port: UInt16) -> Bool {
+        guard let reservation = bindPort(port) else { return false }
+        close(reservation)
+        return true
+    }
+
+    /// Binds `127.0.0.1:port` and returns the still-open descriptor. The caller
+    /// holds this reservation across the launch boundary so a concurrent
+    /// instance cannot pick the same port between the free check and the
+    /// child's real bind. Must be closed immediately before spawning.
+    private func releasePortReservation() {
+        guard portReservation >= 0 else { return }
+        close(portReservation)
+        portReservation = -1
+    }
+
+    nonisolated static func bindPort(_ port: UInt16) -> Int32? {
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
         address.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1 else { return false }
+        guard inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1 else { return nil }
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { return false }
-        defer { close(descriptor) }
+        guard descriptor >= 0 else { return nil }
         let bound = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
                 bind(descriptor, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        return bound == 0
+        guard bound == 0 else {
+            close(descriptor)
+            return nil
+        }
+        return descriptor
     }
 
     // MARK: - Orphan reaping
 
-    /// The pid (== process group id) of the server this app launched last.
-    /// Written on spawn so a crash / force-quit can be cleaned up next launch
-    /// instead of leaving a `deveco serve` behind on a stale port.
+    /// The pid (== process group id) and port of the server this app launched
+    /// last. Written on spawn so a crash / force-quit can be cleaned up next
+    /// launch, and so a server deliberately kept running can be adopted
+    /// instead of starting a second process against the same data directory.
     nonisolated private static var pidFileURL: URL {
         applicationSupportDirectory().appendingPathComponent("server.pid")
     }
 
-    nonisolated static func writePIDFile(_ pid: pid_t?) {
+    struct ServerPIDRecord: Equatable {
+        let pid: pid_t
+        let port: UInt16
+    }
+
+    /// Parses both the current `pid:port` format and the legacy pid-only one.
+    nonisolated static func readPIDRecord() -> ServerPIDRecord? {
+        readPIDRecord(at: pidFileURL)
+    }
+
+    nonisolated static func readPIDRecord(at url: URL) -> ServerPIDRecord? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: ":").map(String.init)
+        guard let pid = parts.first.flatMap({ pid_t($0) }), pid > 1 else { return nil }
+        let port = parts.count > 1 ? UInt16(parts[1]) : nil
+        return ServerPIDRecord(pid: pid, port: port ?? UInt16(max(1024, min(AppSettings.basePort, 65_000))))
+    }
+
+    nonisolated static func writePIDFile(_ pid: pid_t?, port: UInt16? = nil) {
         let url = pidFileURL
         guard let pid else {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        try? String(pid).write(to: url, atomically: true, encoding: .utf8)
+        let text = port.map { "\(pid):\($0)" } ?? String(pid)
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// Drops the PID record only when the process it names is gone.
+    ///
+    /// During an adoption probe `serverProcess` is still nil while the
+    /// recorded server is alive. Deleting the record there would orphan that
+    /// process and let the next launch start a second server against the same
+    /// data directory.
+    nonisolated static func clearStalePIDRecord() {
+        clearStalePIDRecord(at: pidFileURL)
+    }
+
+    nonisolated static func clearStalePIDRecord(at url: URL) {
+        if let record = readPIDRecord(at: url), isProcessAlive(record.pid) { return }
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// Terminates a server group left over from a previous run that never got
@@ -1147,13 +1391,12 @@ final class ServerManager: ObservableObject {
     /// the server running between launches.
     nonisolated static func reapOrphanedServer() {
         guard AppSettings.quitBehavior == .stopServer else { return }
-        guard let text = try? String(contentsOf: pidFileURL, encoding: .utf8),
-              let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              pid > 1 else {
+        guard let record = readPIDRecord() else {
             writePIDFile(nil)
             return
         }
         writePIDFile(nil)
+        let pid = record.pid
         guard kill(pid, 0) == 0 || errno == EPERM else { return }
         // Guard against pid reuse: only signal a process that is really the
         // deveco server, never an unrelated app that inherited the number.

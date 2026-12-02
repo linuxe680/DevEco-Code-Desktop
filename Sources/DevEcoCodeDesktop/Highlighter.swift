@@ -8,9 +8,31 @@ enum CodeHighlighter {
     private static let stringColor = Color(red: 0.80, green: 0.32, blue: 0.16)
     private static let keywordColor = Color.purple
     private static let numberColor = Color.teal
-    /// Code blocks are stable across streaming flushes; highlight only the
-    /// changed block instead of re-running regexes over the whole transcript.
-    private static let cache = NSCache<NSString, CachedAttributedString>()
+    /// Streaming produces one distinct code snapshot per delta. Bound the
+    /// cache in both dimensions so an unclosed fence cannot pin every prefix
+    /// of a growing code block until the system runs out of memory.
+    private static let cacheCountLimit = 128
+    private static let cacheCostLimit = 16 * 1024 * 1024
+    /// A single snapshot larger than this is cheaper to re-highlight than to
+    /// retain (it would evict a dozen small blocks on its own).
+    private static let maxCacheableCodeBytes = 16 * 1024
+
+    private static let cache: NSCache<NSString, CachedAttributedString> = {
+        let cache = NSCache<NSString, CachedAttributedString>()
+        cache.countLimit = cacheCountLimit
+        cache.totalCostLimit = cacheCostLimit
+        return cache
+    }()
+
+    /// One compiled regex per language pattern. NSCache keeps the lookup
+    /// thread-safe without a lock.
+    private static let regexCache = NSCache<NSString, NSRegularExpression>()
+
+    /// Test hook for the cache contract. NSCache exposes the configured limits
+    /// directly, so no timing heuristics are needed.
+    static func cacheConfigurationForTesting() -> (count: Int, cost: Int) {
+        (cache.countLimit, cache.totalCostLimit)
+    }
 
     private final class CachedAttributedString {
         let value: AttributedString
@@ -46,15 +68,31 @@ enum CodeHighlighter {
         } else {
             add(#"//[^\n]*"#, Color.secondary)
         }
-        add(#""(?:[^"\\]|\\.)*""#, stringColor)
+        // Quoted strings must not span lines. `[^"\\]` also matches a newline,
+        // so one unterminated quote (exactly what a user pastes when reporting
+        // "unterminated string literal") swallowed the rest of the block into
+        // the string colour. Backticks keep `\n` because JS template literals
+        // are legitimately multi-line.
+        add(#""(?:[^"\\\n]|\\.)*""#, stringColor)
         if lang != "json" {
-            add(#"'(?:[^'\\]|\\.)*'"#, stringColor)
+            add(#"'(?:[^'\\\n]|\\.)*'"#, stringColor)
         }
         add(#"`(?:[^`\\]|\\.)*`"#, stringColor)
         add("\\b(?:" + keywords(for: lang) + ")\\b", keywordColor)
         add(#"\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b"#, numberColor)
 
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+        guard !pattern.isEmpty else { return AttributedString(code) }
+        // The pattern for a language is identical for every block, but it was
+        // recompiled on each call — and a block too large to memoize is
+        // re-highlighted on every redraw. Compile once per pattern instead.
+        let regexKey = pattern as NSString
+        let regex: NSRegularExpression
+        if let compiled = Self.regexCache.object(forKey: regexKey) {
+            regex = compiled
+        } else if let compiled = try? NSRegularExpression(pattern: pattern, options: []) {
+            Self.regexCache.setObject(compiled, forKey: regexKey)
+            regex = compiled
+        } else {
             return AttributedString(code)
         }
 
@@ -80,7 +118,14 @@ enum CodeHighlighter {
         if cursor < code.endIndex {
             attributed += AttributedString(code[cursor..<code.endIndex])
         }
-        cache.setObject(CachedAttributedString(attributed, source: code), forKey: cacheKey)
+        let cost = max(1, code.utf8.count)
+        if cost <= Self.maxCacheableCodeBytes {
+            cache.setObject(
+                CachedAttributedString(attributed, source: code),
+                forKey: cacheKey,
+                cost: cost
+            )
+        }
         return attributed
     }
 

@@ -5,6 +5,7 @@ struct ChatView: View {
     @Binding var showSearch: Bool
     @Binding var section: AppSection
     let openWorkPanelTab: (WorkPanelTab) -> Void
+    var windowNumber: Int? = nil
 
     @EnvironmentObject var store: SessionStore
     @EnvironmentObject var providers: ProviderStore
@@ -61,7 +62,6 @@ struct ChatView: View {
     @State private var mentionResults: [FsEntry] = []
     @State private var mentionIndex = 0
     @State private var mentionDebounce: Task<Void, Never>?
-    @State private var mentionFetch: Task<Void, Never>?
     @State private var searchQuery = ""
     @State private var searchMatchIndex = 0
     @State private var searchJumpTick = 0
@@ -106,18 +106,21 @@ struct ChatView: View {
 
     private func updateMentionResults() {
         mentionDebounce?.cancel()
-        mentionFetch?.cancel()
         guard let query = mentionToken else {
             mentionResults = []
             return
         }
         // Debounced: one fs/find per 180ms pause instead of per keystroke.
         // Empty query ("@" alone) also fetches, so the picker appears at once.
+        // Invalidate results immediately on a new token so Enter/Tab during
+        // the debounce cannot complete against stale matches.
+        mentionResults = []
+        let token = query
         mentionDebounce = Task { [weak store] in
             try? await Task.sleep(nanoseconds: 180_000_000)
             guard !Task.isCancelled, let store else { return }
-            let results = await store.findFiles(query: query)
-            guard (mentionToken ?? "") == query, !Task.isCancelled else { return }
+            let results = await store.findFiles(query: token)
+            guard (mentionToken ?? "") == token, !Task.isCancelled else { return }
             mentionResults = Array(results.prefix(8))
         }
     }
@@ -132,7 +135,9 @@ struct ChatView: View {
         // `appendingPathComponent` would nest an absolute one under the
         // project folder and attach a file that does not exist.
         let fileURL = resolveProjectPath(entry.path, projectDirectory: server.projectDirectory)
-        store.addFileAttachment(url: fileURL)
+        // Apply the same project-directory invariant as pasted/dropped files:
+        // fs/find can report an absolute path outside the workspace.
+        addPastedFiles([fileURL])
         focusTrigger += 1
     }
 
@@ -162,7 +167,8 @@ struct ChatView: View {
             attachMention(mentionMatches[index])
             return true
         }
-        guard !commandMatches.isEmpty else { return false }
+        guard store.draft.hasPrefix("/"), !store.draft.contains(" "),
+              !commandMatches.isEmpty else { return false }
         let index = min(paletteIndex, commandMatches.count - 1)
         applyCompletion(commandMatches[index])
         return true
@@ -1353,15 +1359,17 @@ struct ChatView: View {
                     guard searchMatchIndex < visibleMessages.count else { return }
                     proxy.scrollTo(visibleMessages[searchMatchIndex].id, anchor: .center)
                 }
-                .onReceive(NotificationCenter.default.publisher(for: .scrollTranscriptToTop)) { _ in
-                    guard let first = store.messages.first?.id else { return }
+                .onReceive(NotificationCenter.default.publisher(for: .scrollTranscriptToTop)) { note in
+                    guard NotificationCenter.isForThisWindow(note, windowNumber),
+                          let first = store.messages.first?.id else { return }
                     isNearBottom = false
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo(first, anchor: .top)
                     }
                 }
-                .onReceive(NotificationCenter.default.publisher(for: .scrollTranscriptToBottom)) { _ in
-                    guard let last = store.messages.last?.id else { return }
+                .onReceive(NotificationCenter.default.publisher(for: .scrollTranscriptToBottom)) { note in
+                    guard NotificationCenter.isForThisWindow(note, windowNumber),
+                          let last = store.messages.last?.id else { return }
                     isNearBottom = true
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo(last, anchor: .bottom)
@@ -1461,15 +1469,24 @@ struct ChatView: View {
             // Asks and approvals sit next to the composer, where the user is
             // already looking; at the top of the transcript they were easy to
             // miss and pushed the conversation down when they appeared.
-            if !store.pendingPermissions.isEmpty || !store.pendingQuestions.isEmpty {
+            //
+            // Filter by the visible session *before* deciding whether to draw
+            // the block. The old code tested the global lists, so a request
+            // belonging to a background chat rendered an empty VStack plus its
+            // padding — a mystery 8pt gap that appeared and vanished as other
+            // sessions were approved.
+            let sessionPermissions = store.pendingPermissions.filter {
+                $0.sessionID == store.selectedSessionID
+            }
+            let sessionQuestions = store.pendingQuestions.filter {
+                $0.sessionID == store.selectedSessionID
+            }
+            if !sessionPermissions.isEmpty || !sessionQuestions.isEmpty {
                 VStack(spacing: 8) {
-                    if let request = store.pendingPermissions.first(where: { $0.sessionID == store.selectedSessionID }) {
-                        let pendingCount = store.pendingPermissions.filter {
-                            $0.sessionID == store.selectedSessionID
-                        }.count
-                        PermissionCardView(request: request, pendingCount: pendingCount)
+                    if let request = sessionPermissions.first {
+                        PermissionCardView(request: request, pendingCount: sessionPermissions.count)
                     }
-                    if let request = store.pendingQuestions.first(where: { $0.sessionID == store.selectedSessionID }) {
+                    if let request = sessionQuestions.first {
                         QuestionBanner(request: request)
                             // A new ask must not inherit the previous card's
                             // picks: `selections` is keyed by question index,
@@ -1600,7 +1617,7 @@ struct ChatView: View {
                               onContentHeight: { inputHeight = $0 },
                               onSend: {
                                   suppressFocusOnce = true
-                                  store.send()
+                                  return store.send()
                               })
                         .frame(height: inputHeight)
                         .padding(.horizontal, 12)
@@ -1681,7 +1698,7 @@ struct ChatView: View {
             mentionResults = []
             mentionIndex = 0
             mentionDebounce?.cancel()
-            mentionFetch?.cancel()
+            paletteIndex = 0
             historyIndex = nil
             draftBeforeHistory = ""
             focusTrigger += 1

@@ -183,6 +183,22 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertNil(store.errorMessage)
     }
 
+    /// A manual retry against a restarted server must drop tombstones from the
+    /// previous process, otherwise restored sessions with the same id stay
+    /// invisible until a full disconnect/reconnect.
+    func testRetryStreamConnectionClearsTombstones() {
+        let store = SessionStore()
+        store.currentServerBaseURLProvider = {
+            URL(string: "http://127.0.0.1:4100")!
+        }
+        store.connect(baseURL: URL(string: "http://127.0.0.1:4096")!)
+        store.markSessionDeletedForTesting("ses_restored")
+
+        XCTAssertTrue(store.isSessionDeletedForTesting("ses_restored"))
+        store.retryStreamConnection()
+        XCTAssertFalse(store.isSessionDeletedForTesting("ses_restored"))
+    }
+
     // MARK: - Session completion paths
 
     func testIdleStatusAloneFinishesRunAndMarksUnread() throws {

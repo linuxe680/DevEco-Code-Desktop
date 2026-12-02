@@ -11,12 +11,42 @@ extension Notification.Name {
     static let toggleSidebar = Notification.Name("com.deveco.toggleSidebar")
     static let scrollTranscriptToTop = Notification.Name("com.deveco.scrollTranscriptToTop")
     static let scrollTranscriptToBottom = Notification.Name("com.deveco.scrollTranscriptToBottom")
+
+}
+
+extension NotificationCenter {
+    /// Window-scoped UI commands. Posting with `object: nil` reached every
+    /// ContentView, so ⌘K/⌘F/⌘B toggled state in all windows at once.
+    static func postToKeyWindow(_ name: Notification.Name) {
+        NotificationCenter.default.post(name: name, object: NSApp.keyWindow?.windowNumber)
+    }
+
+    /// Shared guard for views that handle window-scoped commands.
+    static func isForThisWindow(_ note: Notification, _ windowNumber: Int?) -> Bool {
+        guard let target = note.object as? Int else { return true }
+        return target == windowNumber
+    }
+}
+
+private struct WindowAccessor: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { onWindow(view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { onWindow(nsView.window) }
+    }
 }
 
 struct ContentView: View {
 
     @EnvironmentObject var server: ServerManager
     @EnvironmentObject var store: SessionStore
+    @State private var windowNumber: Int?
     @EnvironmentObject var providers: ProviderStore
     @EnvironmentObject var tooling: ToolingStore
     @State private var section: AppSection = .sessions
@@ -44,7 +74,8 @@ struct ContentView: View {
                                 if let id = store.selectedSessionID {
                                     store.workPanelOpenBySession[id] = true
                                 }
-                            }
+                            },
+                            windowNumber: windowNumber
                         )
                             .frame(minWidth: 460)
                         if workPanelOpen {
@@ -130,34 +161,40 @@ struct ContentView: View {
             store.availableModels = providers.allModelIDs
             store.repairStaleModelSelection()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openQuickSwitch)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .openQuickSwitch)) { note in
+            guard isForThisWindow(note) else { return }
             showSwitcher = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .exportSelectedSession)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .exportSelectedSession)) { note in
+            guard isForThisWindow(note) else { return }
             exportSession(store.selectedSession)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openWorkPanel)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .openWorkPanel)) { note in
+            guard isForThisWindow(note) else { return }
             workPanelOpen = true
             store.setWorkPanelTab(.review)
             if let id = store.selectedSessionID {
                 store.workPanelOpenBySession[id] = true
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openContextPanel)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .openContextPanel)) { note in
+            guard isForThisWindow(note) else { return }
             workPanelOpen = true
             store.setWorkPanelTab(.context)
             if let id = store.selectedSessionID {
                 store.workPanelOpenBySession[id] = true
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openConversationSearch)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .openConversationSearch)) { note in
+            guard isForThisWindow(note) else { return }
             section = .sessions
             showSearch = true
         }
         .onChange(of: section) { newSection in
             if newSection != .sessions, showSearch { showSearch = false }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar)) { note in
+            guard isForThisWindow(note) else { return }
             if sidebarHidden {
                 sidebarHidden = false
                 section = .sessions
@@ -218,6 +255,16 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             server.recheckHealthIfNeeded()
         }
+        .background(WindowAccessor { window in
+            windowNumber = window?.windowNumber
+        })
+    }
+
+    /// Legacy callers still post with `object: nil`; treat those as broadcast
+    /// (the in-app toolbar buttons only affect the window they belong to via
+    /// SwiftUI bindings, not through these notifications).
+    private func isForThisWindow(_ note: Notification) -> Bool {
+        NotificationCenter.isForThisWindow(note, windowNumber)
     }
 
     static func openSettings() {
