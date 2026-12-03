@@ -243,4 +243,40 @@ final class AuditFixTests: XCTestCase {
         // Every emitted line carries its own trailing newline.
         XCTAssertEqual(String(first.characters), patch + "\n")
     }
+
+    // MARK: - Fenced code rendering
+
+    /// A closing fence is Markdown structure, not source code. Leaving it in
+    /// the snippet leaks ``` into the copied answer, the highlighter cache
+    /// and the exported Markdown.
+    func testFenceMarkersAreNotPartOfCodeSegment() {
+        let markdown = "intro\n```swift\nlet a = 1\n```\n"
+        let segments = parseMarkdownSegments(markdown)
+        // The trailing newline after the closing fence is its own text
+        // segment; the fence lines themselves must never enter the code body.
+        let codeSegments = segments.compactMap { segment -> (String, String)? in
+            guard case .code(let lang, let code) = segment else { return nil }
+            return (lang, code)
+        }
+        XCTAssertEqual(codeSegments.count, 1)
+        XCTAssertEqual(codeSegments.first?.0, "swift")
+        XCTAssertEqual(codeSegments.first?.1, "let a = 1")
+
+        // `visiblePartText` only filters system notices; fence markers stay in
+        // the raw answer for the Markdown renderer to consume.
+        let visible = visiblePartText(markdown, useMarkdown: true)
+        XCTAssertTrue(visible.contains("```swift"))
+        XCTAssertFalse(visible.contains("Recalled memory"))
+    }
+
+    /// A long-lived settings pane must not keep the clear button disabled
+    /// after a prompt was sent from the chat window.
+    func testPromptHistoryChangePostsNotification() {
+        let expectation = expectation(forNotification: .promptHistoryDidChange, object: nil)
+        let previous = AppSettings.promptHistory
+        defer { AppSettings.promptHistory = previous }
+        AppSettings.promptHistory = previous + ["a new prompt for the settings pane"]
+        wait(for: [expectation], timeout: 1)
+    }
+
 }

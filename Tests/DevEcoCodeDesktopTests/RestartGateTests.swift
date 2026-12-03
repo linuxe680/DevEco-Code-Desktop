@@ -42,4 +42,21 @@ final class RestartGateTests: XCTestCase {
         XCTAssertTrue(gate.inFlight)
         XCTAssertTrue(gate.finish(second))
     }
+    /// Stop can cancel a restart while it is waiting in `stopAndWait`. That
+    /// sequence still holds the old token when it returns; `finish` must not
+    /// accept it, or a restart the user cancelled would boot a new server.
+    func testCancelledRestartCannotReleaseTheGate() {
+        var gate = RestartGate()
+        let cancelled = gate.begin()!
+        gate.cancel()
+        XCTAssertFalse(gate.owns(cancelled))
+        XCTAssertFalse(gate.finish(cancelled), "a cancelled restart must not release the gate")
+
+        let current = gate.begin()!
+        XCTAssertNotEqual(current, cancelled)
+        XCTAssertTrue(gate.owns(current))
+        XCTAssertFalse(gate.finish(cancelled), "a stale token must not release a newer restart")
+        XCTAssertTrue(gate.inFlight)
+    }
+
 }

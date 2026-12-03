@@ -19,6 +19,9 @@ struct RestartGate {
 
     /// Invalidates any restart currently waiting on the old process group.
     mutating func cancel() {
+        // The cancelled sequence must not be able to release the gate even if
+        // it had a token from an earlier `begin()`. Keep advancing on finish
+        // so a later `begin()` issues a fresh one.
         token &+= 1
         inFlight = false
     }
@@ -476,11 +479,18 @@ final class ServerManager: ObservableObject {
         }
         // 终止整个进程组（deveco 启动器 + Node 服务），避免孤儿进程占端口。
         launched.terminate()
-        // The monitor task is cancelled above, so reap the direct child here;
-        // otherwise repeated stop/start cycles accumulate zombies.
+        // `waitUntilExit` reaps the leader and waits for the whole process
+        // group, including a Node child that outlives the deveco launcher.
+        // Clearing the PID record here prevents a later escalation from
+        // silently leaving a live orphan that no launch can discover.
         Task.detached(priority: .utility) {
             if launched.waitUntilExit(timeout: 3) {
                 ServerManager.writePIDFile(nil)
+            } else {
+                launched.forceKill()
+                if launched.waitUntilExit(timeout: 1) {
+                    ServerManager.writePIDFile(nil)
+                }
             }
         }
     }
@@ -697,7 +707,17 @@ final class ServerManager: ObservableObject {
         errorMessage = nil
         failureReason = nil
         endStartupActivity()
-        clearPendingRestoreBackupIfNeeded()
+        if UserDefaults.standard.string(forKey: "pendingRestoreBackup") != nil {
+            // Keep the rollback copy through the first healthy start after a
+            // restore: the user has not yet had a chance to try the restored
+            // data. The next healthy start proves it survived a real session
+            // and allows the copy to be pruned.
+            if UserDefaults.standard.bool(forKey: "restoreBackupRestoredServerUsed") {
+                clearPendingRestoreBackupIfNeeded()
+            } else {
+                UserDefaults.standard.set(true, forKey: "restoreBackupRestoredServerUsed")
+            }
+        }
         Task { [weak self] in await self?.loadServerVersion() }
     }
 
@@ -1105,11 +1125,18 @@ final class ServerManager: ObservableObject {
     func clearPendingRestoreBackupIfNeeded() {
         guard let path = UserDefaults.standard.string(forKey: "pendingRestoreBackup"),
               state == .running else { return }
+        // The old directory is a rollback copy. Keep it until the user has
+        // actually used the restored server (a stop/restart without using it
+        // is not evidence that the restore was sound). If it was used, drop
+        // both the copy and its markers now; otherwise leave both for the
+        // next healthy start, when they can be pruned safely.
+        guard UserDefaults.standard.bool(forKey: "restoreBackupRestoredServerUsed") else { return }
         let url = URL(fileURLWithPath: path)
         if url.path.hasPrefix(Self.applicationSupportDirectory().path) {
             try? FileManager.default.removeItem(at: url)
         }
         UserDefaults.standard.removeObject(forKey: "pendingRestoreBackup")
+        UserDefaults.standard.removeObject(forKey: "restoreBackupRestoredServerUsed")
     }
 
     nonisolated static func resolveDevecoExecutable() -> URL? {

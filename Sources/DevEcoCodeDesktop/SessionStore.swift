@@ -974,6 +974,12 @@ final class SessionStore: ObservableObject {
         // otherwise deleted sessions stay invisible and abandoned runs never
         // retry until the user performs a full reconnect.
         clearStaleServerState()
+        // Still-generating sessions lose their run marker when the stale
+        // state is cleared. Re-arm it from the last known status so a later
+        // idle event still marks unread and refreshes the cached transcript.
+        for (id, status) in sessionStatuses where status != "idle" {
+            activeSessionIDs.insert(id)
+        }
         messageLoadTasks.values.forEach { $0.cancel() }
         messageLoadTasks = [:]
         clearPendingDeltas()

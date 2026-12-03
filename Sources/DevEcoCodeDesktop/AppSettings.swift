@@ -55,6 +55,12 @@ enum SessionSortOrder: String, CaseIterable, Identifiable {
 
 /// User-facing settings. Simple keys live in UserDefaults and are read
 /// directly wherever needed; views bind with @AppStorage(AppSettings.Keys.*).
+extension Notification.Name {
+    /// UserDefaults is not observable; open Settings panes need this to keep
+    /// the "Clear Prompt History" button in sync with chat-window sends.
+    static let promptHistoryDidChange = Notification.Name("com.deveco.promptHistoryDidChange")
+}
+
 enum AppSettings {
     enum Keys {
         static let devecoPath = "devecoExecutablePath"
@@ -254,7 +260,10 @@ enum AppSettings {
     /// Recently sent prompts (oldest first, most recent last); capped.
     static var promptHistory: [String] {
         get { UserDefaults.standard.stringArray(forKey: Keys.promptHistory) ?? [] }
-        set { UserDefaults.standard.set(Array(newValue.suffix(50)), forKey: Keys.promptHistory) }
+        set {
+            UserDefaults.standard.set(Array(newValue.suffix(50)), forKey: Keys.promptHistory)
+            NotificationCenter.default.post(name: .promptHistoryDidChange, object: nil)
+        }
     }
 
     /// Per-session model choice ("providerID/modelID"), keyed by session id.

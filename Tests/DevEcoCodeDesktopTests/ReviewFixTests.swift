@@ -199,6 +199,30 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertFalse(store.isSessionDeletedForTesting("ses_restored"))
     }
 
+    /// A stream retry clears per-process run state, but a session that was
+    /// busy at the moment of the retry still needs its run marker. Without it
+    /// the idle event looks like "was idle" and neither marks the background
+    /// chat unread nor refreshes its cached transcript.
+    func testRetryStreamConnectionKeepsBusySessionRunState() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.currentServerBaseURLProvider = {
+            URL(string: "http://127.0.0.1:4101")!
+        }
+        store.connect(baseURL: URL(string: "http://127.0.0.1:4097")!)
+        store.handle(try Self.event(
+            #"{"type":"session.status","properties":{"sessionID":"s_bg","status":{"type":"busy"}}}"#
+        ))
+        XCTAssertTrue(store.indicator(for: "s_bg")?.kind == .busy)
+
+        store.retryStreamConnection()
+
+        store.handle(try Self.event(
+            #"{"type":"session.idle","properties":{"sessionID":"s_bg"}}"#
+        ))
+        XCTAssertEqual(store.indicator(for: "s_bg")?.kind, .unread)
+    }
+
     // MARK: - Session completion paths
 
     func testIdleStatusAloneFinishesRunAndMarksUnread() throws {

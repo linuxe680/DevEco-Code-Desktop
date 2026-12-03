@@ -17,15 +17,17 @@ struct GlobalCommandPaletteView: View {
     /// projects. Used by arrow-key / Tab navigation and Enter.
     private enum PaletteRow: Hashable {
         case command(Int)
-        case session(String)
-        case project(String)
+        /// The index, not the session ID: two rows can legitimately share an
+        /// id (same title/updated time) but they are still separate targets.
+        case session(Int)
+        case project(Int)
     }
 
     private var rows: [PaletteRow] {
         var result: [PaletteRow] = []
         result += filteredCommands.indices.map(PaletteRow.command)
-        result += filteredSessions.map { .session($0.id) }
-        result += recentProjects.map { .project($0.path) }
+        result += filteredSessions.indices.map(PaletteRow.session)
+        result += recentProjects.indices.map(PaletteRow.project)
         return result
     }
 
@@ -38,14 +40,17 @@ struct GlobalCommandPaletteView: View {
         guard rows.indices.contains(selectedIndex) else { return }
         switch rows[selectedIndex] {
         case .command(let index): run(filteredCommands[index])
-        case .session(let id): commitSession(id)
-        case .project(let path): commitProject(path)
+        case .session(let index): commitSession(filteredSessions[index].id)
+        case .project(let index): commitProject(recentProjects[index].path)
         }
     }
 
     private func isSelected(_ row: PaletteRow) -> Bool {
-        guard let index = rows.firstIndex(of: row) else { return false }
-        return selectedIndex == index
+        selectedIndex == rowIndex(row)
+    }
+
+    private func rowIndex(_ row: PaletteRow) -> Int? {
+        rows.firstIndex(of: row)
     }
 
     private let commands: [CommandAction]
@@ -175,8 +180,8 @@ struct GlobalCommandPaletteView: View {
 
                     if !filteredSessions.isEmpty {
                         Section(NSLocalizedString("Sessions", comment: "")) {
-                            ForEach(filteredSessions) { session in
-                                Button { commit(session) } label: {
+                            ForEach(Array(filteredSessions.enumerated()), id: \.offset) { offset, session in
+                                Button { selectedIndex = offset + filteredCommands.count; commit(session) } label: {
                                     HStack(spacing: 10) {
                                         Image(systemName: "bubble.left")
                                             .foregroundStyle(.secondary)
@@ -201,7 +206,7 @@ struct GlobalCommandPaletteView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .listRowBackground(
-                                    isSelected(.session(session.id)) ? Theme.hoverFill : Color.clear
+                                    isSelected(.session(offset)) ? Theme.hoverFill : Color.clear
                                 )
                             }
                         }
@@ -209,8 +214,11 @@ struct GlobalCommandPaletteView: View {
 
                     if !recentProjects.isEmpty {
                         Section(NSLocalizedString("Projects", comment: "")) {
-                            ForEach(recentProjects, id: \.path) { project in
-                                Button { commit(project) } label: {
+                            ForEach(Array(recentProjects.enumerated()), id: \.offset) { offset, project in
+                                Button {
+                                    selectedIndex = offset + filteredCommands.count + filteredSessions.count
+                                    commit(project)
+                                } label: {
                                     HStack(spacing: 10) {
                                         Image(systemName: "folder")
                                             .foregroundStyle(.secondary)
@@ -230,7 +238,7 @@ struct GlobalCommandPaletteView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .listRowBackground(
-                                    isSelected(.project(project.path)) ? Theme.hoverFill : Color.clear
+                                    isSelected(.project(offset)) ? Theme.hoverFill : Color.clear
                                 )
                             }
                         }
@@ -359,7 +367,7 @@ struct CommandAction: Identifiable {
             shortcut: "⌘J",
             keywords: ["review", "diff", "files", "changes", "work panel"],
             run: { _, _ in
-                NotificationCenter.default.post(name: .openWorkPanel, object: nil)
+                NotificationCenter.postToKeyWindow(.openWorkPanel)
             }
         ),
         CommandAction(
@@ -371,7 +379,7 @@ struct CommandAction: Identifiable {
             shortcut: "",
             keywords: ["export", "markdown", "session", "transcript"],
             run: { _, _ in
-                NotificationCenter.default.post(name: .exportSelectedSession, object: nil)
+                NotificationCenter.postToKeyWindow(.exportSelectedSession)
             }
         ),
         CommandAction(

@@ -959,9 +959,8 @@ private struct ChatSettingsPane: View {
     private var notifyOnlyWhenBackground = true
     @AppStorage(AppSettings.Keys.savePromptHistory)
     private var savePromptHistory = true
-    /// Mirror of the stored history length. `AppSettings.promptHistory` is a
-    /// plain UserDefaults wrapper, so SwiftUI does not re-render when the
-    /// button clears it — the `.disabled` state stayed on the old value.
+    /// UserDefaults isn't observable. Post a notification whenever prompt
+    /// history changes so open settings panes can refresh the clear button.
     @State private var promptHistoryCount = 0
 
     var body: some View {
@@ -1041,6 +1040,9 @@ private struct ChatSettingsPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear { promptHistoryCount = AppSettings.promptHistory.count }
+        .onReceive(NotificationCenter.default.publisher(for: .promptHistoryDidChange)) { _ in
+            promptHistoryCount = AppSettings.promptHistory.count
+        }
     }
 }
 

@@ -124,6 +124,9 @@ func parseMarkdownSegments(_ content: String) -> [MarkdownSegment] {
             codeLines = []
         } else if openFenceLength > 0, let fence,
                   fence.length >= openFenceLength, fence.info.isEmpty {
+            // Closing fences are Markdown structure, not part of the source
+            // snippet. Keep them out of the rendered code, copied answer,
+            // highlighter cache and Markdown export.
             segments.append(.code(lang: currentLang, code: codeLines.joined(separator: "\n")))
             openFenceLength = 0
             currentLang = ""
@@ -207,9 +210,8 @@ func removingSystemNoticeLines(_ text: String) -> String {
     for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
         let line = String(rawLine)
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("```") {
+        if markdownFence(trimmed[...]) != nil {
             inCode.toggle()
-            kept.append(line)
             continue
         }
         if inCode || !isSystemNoticeLine(trimmed) {
