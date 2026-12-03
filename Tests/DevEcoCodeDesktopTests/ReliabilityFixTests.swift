@@ -45,6 +45,7 @@ final class ReliabilityFixTests: XCTestCase {
 
     /// `server.log` is written from the main actor; a 20 KB tail is fine to
     /// keep, but the log file must not grow without bound across a long run.
+    @MainActor
     func testServerLogTailIsBounded() {
         XCTAssertLessThanOrEqual(ServerManager.maxLogTailCharacters, 64 * 1024)
     }

@@ -101,6 +101,9 @@ final class SessionStore: ObservableObject {
     /// Durable "always allow" rules the client records itself; the deveco
     /// server only remembers them for the lifetime of one server process.
     @Published private(set) var savedPermissionRules: [String] = AppSettings.savedPermissionRules
+    /// Client-side "always deny" rules. A key lives in at most one of these
+    /// two lists, so the user's latest decision is always the one applied.
+    @Published private(set) var deniedPermissionRules: [String] = AppSettings.deniedPermissionRules
     @Published private(set) var abortingSessionIDs: Set<String> = []
     var isSending: Bool {
         guard let id = selectedSessionID else { return false }
@@ -1245,13 +1248,16 @@ final class SessionStore: ObservableObject {
                 guard let dismissedAt = dismissedPermissionIDs[request.id] else { return true }
                 return Date().timeIntervalSince(dismissedAt) >= Self.permissionTombstoneTTL
             }
-            // "Always allow" is client-side; a request restored from the
-            // server must be approved automatically, just like an SSE ask.
+            // Rules are client-side; a request restored from the server must
+            // be answered automatically, just like an SSE ask.
             var actionable: [PermissionRequest] = []
             for request in visible {
-                if matchesSavedPermission(request) {
-                    reply(to: request, reply: "once")
-                } else {
+                switch permissionRuleOutcome(request) {
+                case .allow:
+                    reply(to: request, reply: "once", recordDecision: false)
+                case .deny:
+                    reply(to: request, reply: "reject", recordDecision: false)
+                case .ask:
                     actionable.append(request)
                 }
             }
@@ -2005,7 +2011,11 @@ final class SessionStore: ObservableObject {
         // `part.updated` that landed in that window is a complete part which
         // the snapshot cannot contain, and its buffered deltas were already
         // cleared by the event handler. Preserve those parts across the
-        // assignment instead of letting the streamed text disappear.
+        // assignment instead of letting the streamed text disappear. An SSE
+        // card whose whole message is still missing is kept only while this
+        // session is actively streaming: the snapshot can lag a live turn,
+        // but a settled session's snapshot is authoritative and must not
+        // resurrect a message removed by a revert or another client.
         let fetchedPartIDs = Set(
             fetched.flatMap { message in
                 message.parts.map { DeltaKey(messageID: message.id, partID: $0.id) }
@@ -2013,6 +2023,7 @@ final class SessionStore: ObservableObject {
         )
         var supersededParts: [(messageID: String, part: Part)] = []
         var supersededMessages: [MessageRecord] = []
+        let keepUnsavedLocalMessages = activeSessionIDs.contains(id)
         for message in messages {
             let localParts = message.parts.filter {
                 !fetchedPartIDs.contains(DeltaKey(messageID: message.id, partID: $0.id))
@@ -2020,7 +2031,7 @@ final class SessionStore: ObservableObject {
             if localParts.isEmpty { continue }
             if fetched.contains(where: { $0.id == message.id }) {
                 supersededParts.append(contentsOf: localParts.map { (message.id, $0) })
-            } else {
+            } else if keepUnsavedLocalMessages {
                 supersededMessages.append(
                     MessageRecord(info: message.info, parts: localParts)
                 )
@@ -2973,7 +2984,11 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    func reply(to request: PermissionRequest, reply: String) {
+    /// - Parameter recordDecision: `false` for the automatic path (a saved
+    ///   rule already answered this request). Re-recording there would fire a
+    ///   server revoke on every auto-denied call and rewrite the same rules
+    ///   over and over.
+    func reply(to request: PermissionRequest, reply: String, recordDecision: Bool = true) {
         let generation = connectionGeneration
         pendingPermissions.removeAll { $0.id == request.id }
         rememberDismissedPermission(request.id)
@@ -2995,10 +3010,17 @@ final class SessionStore: ObservableObject {
                     body: try body.jsonData()
                 )
                 guard generation == connectionGeneration, api === self.api else { return }
-                // Persist "always" only after the server accepted the reply;
-                // a failed POST must not auto-approve future requests.
+                // Persist the decision only after the server accepted the
+                // reply; a failed POST must not silently change future calls.
+                guard recordDecision else { return }
                 if reply == "always" {
-                    savePermissionRule(from: request)
+                    recordPermissionRule(from: request, allow: true)
+                } else if reply == "reject" {
+                    recordPermissionRule(from: request, allow: false)
+                    await revokeServerAllowRules(
+                        for: permissionRuleKeys(request),
+                        generation: generation
+                    )
                 }
             } catch {
                 guard generation == connectionGeneration, api === self.api else { return }
@@ -3018,31 +3040,114 @@ final class SessionStore: ObservableObject {
         request.tool ?? ""
     }
 
-    private func matchesSavedPermission(_ request: PermissionRequest) -> Bool {
+    /// How a recorded rule answers an incoming permission request.
+    enum PermissionRuleOutcome: Equatable {
+        case allow
+        case deny
+        case ask
+    }
+
+    /// The "permission|pattern" keys this request would be remembered by.
+    private func permissionRuleKeys(_ request: PermissionRequest) -> [String] {
         let kind = permissionKind(request)
-        guard !kind.isEmpty else { return false }
+        guard !kind.isEmpty else { return [] }
         let patterns = request.patterns ?? []
-        if patterns.isEmpty {
-            return savedPermissionRules.contains("\(kind)|")
+        return patterns.isEmpty ? ["\(kind)|"] : patterns.map { "\(kind)|\($0)" }
+    }
+
+    private func permissionRuleOutcome(_ request: PermissionRequest) -> PermissionRuleOutcome {
+        let keys = permissionRuleKeys(request)
+        guard !keys.isEmpty else { return .ask }
+        // Deny wins on any pattern: the tool runs every pattern it asked for,
+        // so one refusal has to block the whole call.
+        if keys.contains(where: { deniedPermissionRules.contains($0) }) { return .deny }
+        // Allow needs every pattern. Approving "ls" must not also approve a
+        // later "rm -rf" just because both are `bash`.
+        if keys.allSatisfy({ savedPermissionRules.contains($0) }) { return .allow }
+        return .ask
+    }
+
+    /// Records the user's latest decision for these patterns. A key lives in
+    /// at most one list, so switching allow → deny (or back) takes effect
+    /// instead of leaving an older rule that would answer first.
+    private func recordPermissionRule(from request: PermissionRequest, allow: Bool) {
+        let keys = permissionRuleKeys(request)
+        guard !keys.isEmpty else { return }
+        var allowRules = savedPermissionRules.filter { !keys.contains($0) }
+        var denyRules = deniedPermissionRules.filter { !keys.contains($0) }
+        if allow {
+            allowRules.append(contentsOf: keys.filter { !allowRules.contains($0) })
+        } else {
+            denyRules.append(contentsOf: keys.filter { !denyRules.contains($0) })
         }
-        return patterns.allSatisfy { pattern in
-            savedPermissionRules.contains("\(kind)|\(pattern)")
+        savedPermissionRules = allowRules
+        AppSettings.savedPermissionRules = allowRules
+        deniedPermissionRules = denyRules
+        AppSettings.deniedPermissionRules = denyRules
+    }
+
+    /// A deny must also clear any server-side allow for the same keys.
+    /// Otherwise the next `/api/permission/saved` refresh (on connect, or
+    /// after revoking anything in Settings) would put the allow rule back and
+    /// silently override the user's newer refusal.
+    private func revokeServerAllowRules(for keys: [String], generation: UInt64) async {
+        guard let api, !keys.isEmpty, generation == connectionGeneration else { return }
+        guard let response: SavedPermissionResponse = try? await api.get("api/permission/saved") else { return }
+        guard generation == connectionGeneration, api === self.api else { return }
+        var removed = false
+        for entry in response.data ?? [] {
+            let action = entry.action ?? ""
+            let resource = entry.resource ?? ""
+            let key = resource.isEmpty ? "\(action)|" : "\(action)|\(resource)"
+            guard keys.contains(key) else { continue }
+            try? await api.delete("api/permission/saved/\(entry.id)")
+            removed = true
+        }
+        if removed {
+            NotificationCenter.default.post(name: .savedPermissionsDidChange, object: nil)
         }
     }
 
-    private func savePermissionRule(from request: PermissionRequest) {
-        let kind = permissionKind(request)
-        guard !kind.isEmpty else { return }
-        let patterns = request.patterns ?? []
-        let newRules = patterns.isEmpty
-            ? ["\(kind)|"]
-            : patterns.map { "\(kind)|\($0)" }
-        var rules = savedPermissionRules
-        for rule in newRules where !rules.contains(rule) {
-            rules.append(rule)
-        }
-        savedPermissionRules = rules
-        AppSettings.savedPermissionRules = rules
+    /// Removes one client-side "always deny" rule (Settings → Permissions).
+    func revokeDeniedPermissionRule(_ rule: String) {
+        guard deniedPermissionRules.contains(rule) else { return }
+        deniedPermissionRules.removeAll { $0 == rule }
+        AppSettings.deniedPermissionRules = deniedPermissionRules
+    }
+
+    /// Removes every client-side "always deny" rule.
+    func clearDeniedPermissionRules() {
+        guard !deniedPermissionRules.isEmpty else { return }
+        deniedPermissionRules = []
+        AppSettings.deniedPermissionRules = []
+    }
+
+    // MARK: - Permission rule test seams
+
+    private func permissionRequestForTesting(
+        tool: String,
+        patterns: [String]
+    ) -> PermissionRequest {
+        PermissionRequest(
+            id: "test-\(UUID().uuidString)",
+            sessionID: "test-session",
+            permission: nil,
+            patterns: patterns,
+            action: tool
+        )
+    }
+
+    func recordPermissionDecisionForTesting(tool: String, patterns: [String], allow: Bool) {
+        recordPermissionRule(
+            from: permissionRequestForTesting(tool: tool, patterns: patterns),
+            allow: allow
+        )
+    }
+
+    func permissionOutcomeForTesting(tool: String, patterns: [String]) -> PermissionRuleOutcome {
+        permissionRuleOutcome(
+            permissionRequestForTesting(tool: tool, patterns: patterns)
+        )
     }
 
     /// Per-session fallback snapshot refresh. The SSE stream remains the
@@ -3424,11 +3529,17 @@ final class SessionStore: ObservableObject {
             // second replayed frame revive the card and fire the notification
             // again; the question branch already returns without consuming it.
             guard !isPermissionDismissed(request.id) else { return }
-            // A saved rule ("permission|pattern") approves the request without
-            // surfacing the banner; otherwise the user decides.
-            if matchesSavedPermission(request) {
-                reply(to: request, reply: "once")
+            // A recorded rule answers the request without surfacing the
+            // banner; otherwise the user decides.
+            switch permissionRuleOutcome(request) {
+            case .allow:
+                reply(to: request, reply: "once", recordDecision: false)
                 return
+            case .deny:
+                reply(to: request, reply: "reject", recordDecision: false)
+                return
+            case .ask:
+                break
             }
             if !pendingPermissions.contains(where: { $0.id == request.id }) {
                 pendingPermissions.append(request)

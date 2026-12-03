@@ -2,10 +2,16 @@ import SwiftUI
 import AppKit
 
 private enum ChatLinkDetector {
+    /// Building an `NSDataDetector` compiles a detection program and costs far
+    /// more than the scan itself. A streaming bubble re-evaluates its body on
+    /// every reveal tick (~24 ms), so reuse one immutable instance instead of
+    /// constructing a new one per frame.
+    private static let detector = try? NSDataDetector(
+        types: NSTextCheckingResult.CheckingType.link.rawValue
+    )
+
     static func URLs(in text: String) -> [(range: Range<String.Index>, url: URL)] {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
-            return []
-        }
+        guard let detector else { return [] }
         let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
         var result: [(Range<String.Index>, URL)] = []
         detector.enumerateMatches(in: text, options: [], range: nsRange) { match, _, _ in

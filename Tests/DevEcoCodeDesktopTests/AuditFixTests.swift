@@ -161,6 +161,29 @@ final class AuditFixTests: XCTestCase {
         XCTAssertEqual(adopted.pid, getpid())
     }
 
+    /// SIGKILL escalation used to probe `kill(-pid, 0)`, which fails for an
+    /// adopted server that is not its own process-group leader and caused the
+    /// process to survive a stop. The liveness probe must match the target
+    /// that `signalTree` signals.
+    func testAdoptedProcessLivenessProbeFallsBackToPID() {
+        let adopted = ProcessGroupLauncher.Launched(adopting: getpid())
+        XCTAssertTrue(ProcessGroupLauncher.Launched.isProcessAlive(adopted.pid))
+        XCTAssertFalse(ProcessGroupLauncher.Launched.isProcessAlive(pid_t.max))
+    }
+
+    /// The menu-bar Quit item was added without a Simplified Chinese string,
+    /// so it stayed English while every neighbouring item translated.
+    func testMenuBarQuitIsLocalizedInSimplifiedChinese() {
+        let sourceRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let url = sourceRoot
+            .appendingPathComponent("Resources/zh-Hans.lproj/Localizable.strings")
+        let strings = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        XCTAssertTrue(strings.contains("\"Quit\" = \"退出\";"))
+    }
+
     // MARK: - PID record lifetime
 
     /// Stopping during an adoption probe must not delete the record of a
@@ -198,5 +221,26 @@ final class AuditFixTests: XCTestCase {
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         try? FileManager.default.removeItem(at: url)
+    }
+
+    /// The Review panel caches colored patches by a length-prefixed FNV-1a
+    /// digest. Equal-length patches must still land in different slots, and
+    /// the rendered text must match the source line for line.
+    func testDiffColorizerSeparatesSameLengthPatches() {
+        let first = DiffColorizer.attributed(for: "+alpha")
+        let second = DiffColorizer.attributed(for: "+bravo")
+
+        XCTAssertEqual(String(first.characters), "+alpha\n")
+        XCTAssertEqual(String(second.characters), "+bravo\n")
+    }
+
+    func testDiffColorizerIsStableAcrossCalls() {
+        let patch = "@@ -1 +1 @@\n-old\n+new"
+        let first = DiffColorizer.attributed(for: patch)
+        let second = DiffColorizer.attributed(for: patch)
+
+        XCTAssertEqual(String(first.characters), String(second.characters))
+        // Every emitted line carries its own trailing newline.
+        XCTAssertEqual(String(first.characters), patch + "\n")
     }
 }

@@ -78,6 +78,33 @@ final class EventStreamTests: XCTestCase {
         XCTAssertEqual(events[0].property("id"), "p1")
     }
 
+    /// A CRLF server leaves a "\r" at the end of the `event:` line.
+    /// `trimmingCharacters(in: .whitespaces)` does not strip CR, so the
+    /// injected type became "message.part.updated\r" and never matched the
+    /// real event type — every frame of such a server was silently dropped.
+    func testEventNameWithCRLFDoesNotKeepCarriageReturn() {
+        let chunk = Data(
+            "event: message.part.updated\r\ndata: {\"properties\":{\"id\":\"p2\"}}\r\n\r\n".utf8
+        )
+        stream.ingest(chunk)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events[0].type, "message.part.updated")
+        XCTAssertEqual(events[0].property("id"), "p2")
+    }
+
+    /// The same CRLF framing applied to a payload split over several `data:`
+    /// lines: those lines must still be joined into one JSON object.
+    func testMultipleDataLinesWithCRLFAreJoined() {
+        let chunk = Data((
+            #"data: {"type":"b","properties":"# + "\r\n" +
+            #"data: {"id":"3"}}"# + "\r\n\r\n"
+        ).utf8)
+        stream.ingest(chunk)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events[0].type, "b")
+        XCTAssertEqual(events[0].property("id"), "3")
+    }
+
     func testNonEventStreamResponseIsRejected() {
         let url = URL(string: "http://127.0.0.1:4096/event")!
         let task = URLSession.shared.dataTask(with: url)

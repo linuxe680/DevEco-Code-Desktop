@@ -3,15 +3,30 @@ import SwiftUI
 struct ProviderEditorView: View {
     @Binding var provider: ProviderEntry
     let isNew: Bool
+    /// IDs already configured on the server. A new provider must not reuse
+    /// one: `ProviderStore.save` writes `providerObjects[id] = …`, so a
+    /// colliding id silently replaced the existing provider and wiped its
+    /// API key and models with no confirmation.
+    let existingIDs: Set<String>
     let onSave: () -> Void
     let onCancel: () -> Void
 
     @State private var newModelID = ""
     @State private var newModelName = ""
 
+    private var trimmedID: String {
+        provider.id.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// A brand-new provider whose id already belongs to another one.
+    private var hasIDConflict: Bool {
+        isNew && existingIDs.contains(trimmedID)
+    }
+
     private var isValid: Bool {
-        guard !provider.id.trimmingCharacters(in: .whitespaces).isEmpty,
+        guard !trimmedID.isEmpty,
               !provider.name.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        if hasIDConflict { return false }
         let base = provider.baseURL.trimmingCharacters(in: .whitespaces)
         guard !base.isEmpty else { return true } // 允许留空使用服务端默认
         guard let url = URL(string: base),
@@ -46,6 +61,11 @@ struct ProviderEditorView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     labeledField("Provider ID", text: $provider.id, placeholder: "my-provider")
                         .disabled(!isNew)
+                    if hasIDConflict {
+                        Text(NSLocalizedString("A provider with this ID already exists. Choose another ID.", comment: ""))
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                     labeledField("Display name", text: $provider.name, placeholder: "My Provider")
                     labeledField("npm package", text: $provider.npm, placeholder: "@ai-sdk/openai-compatible")
                     labeledField("Base URL", text: Binding(

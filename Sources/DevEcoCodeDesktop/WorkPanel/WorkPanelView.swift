@@ -266,6 +266,9 @@ private struct WorkPanelFilesView: View {
     @State private var entries: [FileSystemEntry] = []
     @State private var path = ""
     @State private var preview: String?
+    /// Which file `preview` belongs to. A slow read for a previously tapped
+    /// file must not overwrite the one the user is now looking at.
+    @State private var previewPath: String?
     @State private var isLoading = false
 
     private var resolvedProjectPath: String {
@@ -329,6 +332,7 @@ private struct WorkPanelFilesView: View {
                                 path = entry.path
                                 Task { await load() }
                             } else {
+                                previewPath = entry.path
                                 Task { await loadPreview(entry.path) }
                             }
                         }
@@ -371,6 +375,7 @@ private struct WorkPanelFilesView: View {
             path = ""
             entries = []
             preview = nil
+            previewPath = nil
             Task { await load() }
         }
     }
@@ -434,9 +439,13 @@ private struct WorkPanelFilesView: View {
                 "api/fs/read/\(filePath)",
                 query: APIClient.locationQuery(directory: directory, workspace: nil)
             )
+            // Tapping another file while this read was in flight makes this
+            // response stale; painting it would show the wrong file.
+            guard previewPath == filePath else { return }
             preview = String(data: data, encoding: .utf8)
                 ?? String(format: NSLocalizedString("Binary file (%lld bytes)", comment: ""), Int64(data.count))
         } catch {
+            guard previewPath == filePath else { return }
             store.setToolError(UserFacingError.message(error))
         }
     }

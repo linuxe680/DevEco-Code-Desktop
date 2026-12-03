@@ -250,7 +250,15 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         guard let frame = String(data: data, encoding: .utf8) else { return }
         var payloads: [String] = []
         var eventName: String?
-        for rawLine in frame.split(separator: "\n", omittingEmptySubsequences: false) {
+        // Swift treats "\r\n" as a *single* Character, so `split(separator:
+        // "\n")` cannot split a CRLF frame — the whole frame collapsed into
+        // one line, and the `event:` name swallowed the following `data:`
+        // line, which then failed to decode. Normalize every SSE line ending
+        // (CRLF, lone CR, LF) to "\n" before splitting.
+        let normalized = frame
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(rawLine).trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("data:") {
                 payloads.append(String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces))

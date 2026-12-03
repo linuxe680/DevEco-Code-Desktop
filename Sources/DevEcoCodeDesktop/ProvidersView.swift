@@ -6,6 +6,11 @@ struct ProvidersView: View {
     @State private var editingProvider: ProviderEntry?
     @State private var showEditor = false
     @State private var selectedDefault = ""
+    /// Latched when the editor opens. Deriving it from `editingProvider.id`
+    /// inside the sheet made the ID field disable itself the moment the user
+    /// typed the first character (id became non-empty → isNew flipped false),
+    /// so a hand-typed provider id could never be finished.
+    @State private var editorIsNew = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,6 +35,7 @@ struct ProvidersView: View {
                         rawModels: [:],
                         models: []
                     )
+                    editorIsNew = true
                     showEditor = true
                 } label: {
                     Label(NSLocalizedString("Add Provider", comment: ""), systemImage: "plus")
@@ -60,7 +66,8 @@ struct ProvidersView: View {
                         get: { self.editingProvider ?? editingProvider },
                         set: { self.editingProvider = $0 }
                     ),
-                    isNew: editingProvider.id.isEmpty,
+                    isNew: editorIsNew,
+                    existingIDs: Set(providerStore.providers.map(\.id)),
                     onSave: {
                         Task {
                             let ok = await providerStore.save(editingProvider)
@@ -171,6 +178,7 @@ struct ProvidersView: View {
                             .foregroundStyle(.secondary)
                         Button {
                             editingProvider = provider
+                            editorIsNew = false
                             showEditor = true
                         } label: {
                             Image(systemName: "pencil")
@@ -222,6 +230,7 @@ struct ProvidersView: View {
                        let template = providerStore.providerFromCatalog(item) {
                         Button(NSLocalizedString("Configure", comment: "")) {
                             editingProvider = template
+                            editorIsNew = false
                             showEditor = true
                         }
                         .buttonStyle(.borderless)

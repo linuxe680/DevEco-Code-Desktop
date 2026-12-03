@@ -624,6 +624,11 @@
 "Switch the running server to another project" = "将正在运行的服务切换到其他项目";
 "Settings…" = "设置…";
 "Allow for session" = "本次会话允许";
+"Always denied" = "始终拒绝";
+"These were refused with “Deny” on permission cards. Matching requests are rejected without asking — revoke one to be asked again." = "这些规则来自权限卡片上的“拒绝”。匹配的请求将不再询问、直接拒绝——想重新被询问请移除对应规则。";
+"No denied rules." = "没有拒绝规则。";
+"Approves this action now and every future one that matches it." = "立即允许此次操作，并允许之后所有匹配的操作。";
+"Also blocks future requests that match this action." = "同时拒绝之后所有匹配此操作的请求。";
 "Deny" = "拒绝";
 "Arguments" = "参数";
 "High risk · runs a local command" = "高风险 · 将执行本地命令";
@@ -685,3 +690,4 @@
 "Choose model for this session" = "选择本会话使用的模型";
 "Image" = "图片";
 "Click to open" = "点击打开";
+"Quit" = "退出";

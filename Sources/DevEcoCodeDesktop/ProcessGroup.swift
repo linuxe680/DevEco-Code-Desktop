@@ -67,11 +67,14 @@ enum ProcessGroupLauncher {
             signalTree(SIGTERM)
             guard gracePeriod > 0 else { return }
             let expectedStart = startTime
+            let signalsGroup = isChild || getpgid(group) == group
             DispatchQueue.global(qos: .userInitiated).asyncAfter(
                 deadline: .now() + gracePeriod
             ) { [self] in
-                // ESRCH means the group is already gone — nothing to do.
-                guard kill(-group, 0) == 0 else { return }
+                // Probe the same target `signalTree` will signal. An adopted
+                // server that is not a process-group leader has no group to
+                // probe (and no group to kill), so check its PID instead.
+                guard isTargetAlive(signalsGroup: signalsGroup) else { return }
                 // Skip only when a *live* leader is no longer the process we
                 // launched (PID reuse). A leader that already exited reports no
                 // start time at all; treating that as "different" skipped the
@@ -84,12 +87,23 @@ enum ProcessGroupLauncher {
             }
         }
 
+        private func isTargetAlive(signalsGroup: Bool) -> Bool {
+            if signalsGroup {
+                return kill(-pid, 0) == 0 || errno == EPERM
+            }
+            return Self.isProcessAlive(pid)
+        }
+
         /// Immediate SIGKILL, honouring the same child/adopted distinction as
         /// `terminate`. Callers that timed out waiting for a graceful exit use
         /// this instead of signalling the group directly, which would miss an
         /// adopted server that is not a group leader.
         func forceKill() {
             signalTree(SIGKILL)
+        }
+
+        internal static func isProcessAlive(_ pid: pid_t) -> Bool {
+            kill(pid, 0) == 0 || errno == EPERM
         }
 
         fileprivate static func leaderStartTime(_ pid: pid_t) -> String? {

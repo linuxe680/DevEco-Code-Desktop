@@ -1333,7 +1333,11 @@ struct ChatView: View {
                 }
                 .onChange(of: store.inlineError?.id) { errorID in
                     guard errorID != nil, searchQuery.isEmpty else { return }
-                    isNearBottom = true
+                    // Only follow the error when the user is already reading
+                    // the tail. Yanking someone who scrolled up to reread
+                    // history is worse than letting the "Back to latest" pill
+                    // signal that something new arrived below.
+                    guard isNearBottom else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo(Self.inlineErrorAnchor, anchor: .bottom)
                     }
@@ -1372,6 +1376,17 @@ struct ChatView: View {
                           let last = store.messages.last?.id else { return }
                     isNearBottom = true
                     withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(last, anchor: .bottom)
+                    }
+                }
+                .onChange(of: store.selectedSessionID) { _ in
+                    // The scroll view is reused across sessions, so the
+                    // previous transcript's offset carries over. A new
+                    // session with the same message count never fires the
+                    // count-based follower below, leaving the user parked
+                    // mid-history instead of on the newest message.
+                    DispatchQueue.main.async {
+                        guard let last = store.messages.last?.id else { return }
                         proxy.scrollTo(last, anchor: .bottom)
                     }
                 }
@@ -1686,6 +1701,10 @@ struct ChatView: View {
         }
         .onChange(of: store.selectedSessionID) { _ in
             isNearBottom = true
+            // A short previous transcript leaves this true. Carrying it into a
+            // long one suppresses the automatic follow until the next layout
+            // pass reports the real height, so reset it with the selection.
+            transcriptFitsViewport = false
             transcriptScrollProgress = 1
             searchQuery = ""
             searchMatchIndex = 0

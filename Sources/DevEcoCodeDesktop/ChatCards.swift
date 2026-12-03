@@ -995,6 +995,44 @@ func colorizedDiff(_ patch: String) -> AttributedString {
     return result
 }
 
+/// Memoizes `colorizedDiff` for the Review panel.
+///
+/// `DiffFileRow` takes an `onToggle` closure, so SwiftUI sees a new input on
+/// every parent evaluation and re-runs its body — during streaming that means
+/// re-coloring every expanded diff ~30×/s. The patch is immutable for a given
+/// diff, so one cache lookup replaces the whole line walk.
+enum DiffColorizer {
+    private final class Box: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let cache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        // A Review panel shows a handful of files; keep the recent ones.
+        cache.countLimit = 24
+        return cache
+    }()
+
+    static func attributed(for patch: String) -> AttributedString {
+        let key = digest(patch)
+        if let hit = cache.object(forKey: key) { return hit.value }
+        let value = colorizedDiff(patch)
+        cache.setObject(Box(value), forKey: key)
+        return value
+    }
+
+    /// Length-prefixed FNV-1a: a few bytes instead of a copy of the patch.
+    private static func digest(_ text: String) -> NSString {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1_097_951_011
+        }
+        return "\(text.utf8.count)-\(hash)" as NSString
+    }
+}
+
 /// Slash-command suggestions floating above the input; click completes the
 /// draft (Enter still sends — send() routes "/name args" to the command API).
 /// File search popup for @-mentions; paths are relative to the project root.

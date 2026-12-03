@@ -31,15 +31,44 @@ extension NotificationCenter {
 private struct WindowAccessor: NSViewRepresentable {
     let onWindow: (NSWindow?) -> Void
 
+    nonisolated private static let didApplyInitialFillKey = "com.deveco.windowDidApplyInitialFill"
+
+    private final class AccessorView: NSView {
+        weak var configuredWindow: NSWindow?
+    }
+
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+        let view = AccessorView(frame: .zero)
         DispatchQueue.main.async { onWindow(view.window) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak view] in
+            guard let window = view?.window,
+                  !UserDefaults.standard.bool(forKey: Self.didApplyInitialFillKey)
+            else { return }
+            window.setFrame(Self.fillFrame(for: window), display: true)
+            UserDefaults.standard.set(true, forKey: Self.didApplyInitialFillKey)
+        }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        if let accessor = nsView as? AccessorView, accessor.configuredWindow !== nsView.window {
+            accessor.configuredWindow = nsView.window
+        }
         DispatchQueue.main.async { onWindow(nsView.window) }
     }
+
+    @MainActor static func fillFrame(for window: NSWindow) -> NSRect {
+        let screen = window.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 40, y: 40, width: 1440, height: 900)
+        let minSize = NSSize(width: 940, height: 620)
+        return NSRect(
+            x: visible.minX,
+            y: visible.minY,
+            width: max(minSize.width, visible.width),
+            height: max(minSize.height, visible.height)
+        )
+    }
+
 }
 
 struct ContentView: View {

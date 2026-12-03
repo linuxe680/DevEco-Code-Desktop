@@ -850,6 +850,58 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertEqual(parts.first(where: { $0.id == "p_saved" })?.text, "saved text")
     }
 
+    /// A snapshot is authoritative about which messages exist. A local card
+    /// that the server no longer returns must not be re-appended to the end
+    /// of the transcript, or a revert/delete would visually resurrect it.
+    func testSnapshotDropsLocallyCreatedMessageMissingFromServer() {
+        let store = SessionStore()
+        store.selectedSessionID = "s_stream"
+        let local = MessageRecord(
+            info: MessageInfo(id: "m_local", role: "assistant"),
+            parts: [Part(id: "p_local", type: "text", text: "streamed text")]
+        )
+        store.messages = [
+            local
+        ]
+        let snapshot = [
+            MessageRecord(
+                info: MessageInfo(id: "m_saved", role: "assistant"),
+                parts: [Part(id: "p_saved", type: "text", text: "saved text")]
+            )
+        ]
+
+        store.applyMessageSnapshotForTesting(snapshot, sessionID: "s_stream")
+
+        XCTAssertEqual(store.messages.map(\.id), ["m_saved"])
+        XCTAssertFalse(store.messages.contains { $0.id == "m_local" })
+    }
+
+    /// During a live run the server's snapshot can predate the new assistant
+    /// message. Dropping that local card here made streamed text blink away
+    /// on every reconnect/stall poll until the next `message.updated`.
+    func testSnapshotKeepsUnsavedLocalMessageWhileStreaming() {
+        let store = SessionStore()
+        store.selectedSessionID = "s_stream"
+        store.markActiveForTesting("s_stream")
+        store.messages = [
+            MessageRecord(
+                info: MessageInfo(id: "m_local", role: "assistant"),
+                parts: [Part(id: "p_local", type: "text", text: "streamed text")]
+            )
+        ]
+        let snapshot = [
+            MessageRecord(
+                info: MessageInfo(id: "m_saved", role: "assistant"),
+                parts: [Part(id: "p_saved", type: "text", text: "saved text")]
+            )
+        ]
+
+        store.applyMessageSnapshotForTesting(snapshot, sessionID: "s_stream")
+
+        XCTAssertEqual(store.messages.map(\.id), ["m_saved", "m_local"])
+        XCTAssertEqual(store.messages.last?.parts.first?.text, "streamed text")
+    }
+
     // MARK: - Published compacting flag
 
     /// A computed mirror over a private @Published set updates its value but

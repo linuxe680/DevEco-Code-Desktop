@@ -87,6 +87,7 @@ enum AppSettings {
         static let appLanguage = "appLanguage"
         static let appAppearance = "appAppearance"
         static let savedPermissionRules = "savedPermissionRules"
+        static let deniedPermissionRules = "deniedPermissionRules"
     }
 
     static func registerDefaults() {
@@ -301,6 +302,14 @@ enum AppSettings {
     static var savedPermissionRules: [String] {
         get { UserDefaults.standard.stringArray(forKey: Keys.savedPermissionRules) ?? [] }
         set { UserDefaults.standard.set(newValue, forKey: Keys.savedPermissionRules) }
+    }
+
+    /// Client-side "always deny" rules, in the same "permission|pattern"
+    /// format. The two lists never hold the same key at once: the most recent
+    /// decision replaces the older one, so changing your mind always wins.
+    static var deniedPermissionRules: [String] {
+        get { UserDefaults.standard.stringArray(forKey: Keys.deniedPermissionRules) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: Keys.deniedPermissionRules) }
     }
 
     /// Most recently picked model ids ("providerID/modelID"), newest first.

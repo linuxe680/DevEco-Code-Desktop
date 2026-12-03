@@ -21,6 +21,15 @@ final class APIClient {
         session = URLSession(configuration: configuration)
     }
 
+    /// `URLSession` keeps its connection pool and delegate queue alive until it
+    /// is explicitly invalidated — it does not tear itself down on dealloc.
+    /// `ProviderStore`/`ToolingStore` build a fresh client on every connect, so
+    /// without this each reconnect leaked a session. Safe here: an in-flight
+    /// `send` retains `self`, so `deinit` only runs once no request is pending.
+    deinit {
+        session.invalidateAndCancel()
+    }
+
     func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
         let data = try await getRaw(path, query: query)
         return try JSONDecoder.deveco.decode(T.self, from: Self.jsonBody(data))

@@ -596,7 +596,13 @@ private struct ServerSettingsPane: View {
     /// Both lookups may fall back to a blocking `/bin/sh -c "command -v …"`,
     /// so they run off the main actor; the settings pane used to hitch for a
     /// few hundred milliseconds every time it appeared.
-    private func resolvePaths(then completion: ((String) -> Void)? = nil) {
+    /// - Parameter onSuperseded: called only when this resolution lost to a
+    ///   newer one *and* its completion was therefore skipped. Used by the CLI
+    ///   update to reset its in-flight flag; the display-only caller passes nil.
+    private func resolvePaths(
+        then completion: ((String) -> Void)? = nil,
+        onSuperseded: (() -> Void)? = nil
+    ) {
         resolveID += 1
         let id = resolveID
         Task.detached(priority: .userInitiated) {
@@ -615,6 +621,11 @@ private struct ServerSettingsPane: View {
                 // act on a path superseded by a newer auto-detection.
                 if isCurrent || completion == nil {
                     completion?(devecoPath)
+                } else {
+                    // …but that skipped completion was the only thing that
+                    // would clear the caller's in-flight flag. Without this,
+                    // Update CLI stayed disabled on "Updating…" forever.
+                    onSuperseded?()
                 }
             }
         }
@@ -671,7 +682,7 @@ private struct ServerSettingsPane: View {
         // previous pane's result, which may be stale or still empty.
         updatingCLI = true
         updateStatus = NSLocalizedString("Updating…", comment: "")
-        resolvePaths { path in
+        resolvePaths(then: { path in
             guard !path.isEmpty else {
                 updatingCLI = false
                 updateFailed = true
@@ -679,7 +690,13 @@ private struct ServerSettingsPane: View {
                 return
             }
             self.performCLIUpdate(path)
-        }
+        }, onSuperseded: {
+            // A newer auto-detection replaced our lookup before it returned,
+            // so the completion above never runs. Reset the button instead of
+            // leaving it stuck on "Updating…" forever.
+            updatingCLI = false
+            updateStatus = NSLocalizedString("Update cancelled — try again.", comment: "")
+        })
     }
 
     private func performCLIUpdate(_ executablePath: String) {
@@ -942,6 +959,10 @@ private struct ChatSettingsPane: View {
     private var notifyOnlyWhenBackground = true
     @AppStorage(AppSettings.Keys.savePromptHistory)
     private var savePromptHistory = true
+    /// Mirror of the stored history length. `AppSettings.promptHistory` is a
+    /// plain UserDefaults wrapper, so SwiftUI does not re-render when the
+    /// button clears it — the `.disabled` state stayed on the old value.
+    @State private var promptHistoryCount = 0
 
     var body: some View {
         ScrollView {
@@ -964,9 +985,10 @@ private struct ChatSettingsPane: View {
                 HStack {
                     Button(NSLocalizedString("Clear Prompt History", comment: "")) {
                         AppSettings.promptHistory = []
+                        promptHistoryCount = 0
                     }
                     .controlSize(.small)
-                    .disabled(!savePromptHistory || AppSettings.promptHistory.isEmpty)
+                    .disabled(!savePromptHistory || promptHistoryCount == 0)
                     Spacer()
                 }
 
@@ -1018,57 +1040,97 @@ private struct ChatSettingsPane: View {
             .padding(20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { promptHistoryCount = AppSettings.promptHistory.count }
     }
 }
 
 
-// MARK: - Permissions (saved "Always allow" rules)
+// MARK: - Permissions (saved allow / deny rules)
 
 private struct PermissionsSettingsPane: View {
     @EnvironmentObject var providers: ProviderStore
+    @EnvironmentObject var store: SessionStore
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(NSLocalizedString("Saved permission rules", comment: ""))
-                    .font(.headline)
-                Text(NSLocalizedString("These were granted with “Always allow” on permission cards. Tools matching them run without asking — revoke any you no longer trust.", comment: ""))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                if providers.savedPermissions.isEmpty {
-                    Text(NSLocalizedString("No saved permission rules.", comment: ""))
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(NSLocalizedString("Saved permission rules", comment: ""))
+                        .font(.headline)
+                    Text(NSLocalizedString("These were granted with “Always allow” on permission cards. Tools matching them run without asking — revoke any you no longer trust.", comment: ""))
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 16)
-                } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(providers.savedPermissions) { saved in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(saved.resource ?? saved.id)
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Text(saved.action ?? "")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+
+                    if providers.savedPermissions.isEmpty {
+                        emptyRow(NSLocalizedString("No saved permission rules.", comment: ""))
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(providers.savedPermissions) { saved in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(saved.resource ?? saved.id)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Text(saved.action ?? "")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button(NSLocalizedString("Revoke", comment: "")) {
+                                        Task { await providers.deleteSavedPermission(saved) }
+                                    }
+                                    .controlSize(.small)
                                 }
-                                Spacer()
-                                Button(NSLocalizedString("Revoke", comment: "")) {
-                                    Task { await providers.deleteSavedPermission(saved) }
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 10)
+                                if saved.id != providers.savedPermissions.last?.id {
+                                    Divider()
                                 }
-                                .controlSize(.small)
-                            }
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 10)
-                            if saved.id != providers.savedPermissions.last?.id {
-                                Divider()
                             }
                         }
+                        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8))
                     }
-                    .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(NSLocalizedString("Always denied", comment: ""))
+                        .font(.headline)
+                    Text(NSLocalizedString("These were refused with “Deny” on permission cards. Matching requests are rejected without asking — revoke one to be asked again.", comment: ""))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if store.deniedPermissionRules.isEmpty {
+                        emptyRow(NSLocalizedString("No denied rules.", comment: ""))
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(store.deniedPermissionRules, id: \.self) { rule in
+                                let parts = Self.split(rule)
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(parts.resource.isEmpty ? parts.action : parts.resource)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Text(parts.action)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button(NSLocalizedString("Revoke", comment: "")) {
+                                        store.revokeDeniedPermissionRule(rule)
+                                    }
+                                    .controlSize(.small)
+                                }
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 10)
+                                if rule != store.deniedPermissionRules.last {
+                                    Divider()
+                                }
+                            }
+                        }
+                        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8))
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1078,6 +1140,21 @@ private struct PermissionsSettingsPane: View {
         .onAppear {
             Task { await providers.loadSavedPermissions() }
         }
+    }
+
+    private func emptyRow(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 16)
+    }
+
+    /// Splits "permission|pattern" on the first bar only; patterns may
+    /// themselves contain one.
+    private static func split(_ rule: String) -> (action: String, resource: String) {
+        guard let bar = rule.firstIndex(of: "|") else { return (rule, "") }
+        return (String(rule[..<bar]), String(rule[rule.index(after: bar)...]))
     }
 }
 

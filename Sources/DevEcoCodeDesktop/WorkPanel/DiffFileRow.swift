@@ -45,7 +45,7 @@ struct DiffFileRow: View {
             if isExpanded, let patch = diff.patch, !patch.isEmpty {
                 Divider()
                 ScrollView(.horizontal, showsIndicators: false) {
-                    Text(colorizedDiff(patch))
+                    Text(DiffColorizer.attributed(for: patch))
                         .font(.system(size: 11, design: .monospaced))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: true, vertical: false)

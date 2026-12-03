@@ -151,16 +151,18 @@ struct PermissionCardView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                Button(NSLocalizedString("Allow for session", comment: "")) {
+                Button(NSLocalizedString("Always allow", comment: "")) {
                     store.reply(to: request, reply: "always")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help(NSLocalizedString("Approves this action now and every future one that matches it.", comment: ""))
                 Button(NSLocalizedString("Deny", comment: ""), role: .destructive) {
                     store.reply(to: request, reply: "reject")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help(NSLocalizedString("Also blocks future requests that match this action.", comment: ""))
                 Spacer()
             }
         }

@@ -14,7 +14,24 @@ final class MenuBarIcon {
         self.server = server
         self.store = store
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(named: NSImage.Name("AppIcon"))
+        // Menu-bar items must be template images: macOS tints them like the
+        // system glyphs, so the cobra mark stays legible on light and dark
+        // menu bars. `MenuBarIcon` is the monochrome silhouette generated from
+        // the app artwork (Scripts/make-menubar-icon.swift); `isTemplate`
+        // makes macOS draw it in the menu-bar colour instead of black.
+        if let template = NSImage(named: NSImage.Name("MenuBarIcon")) {
+            template.isTemplate = true
+            template.size = NSSize(width: 18, height: 18)
+            item.button?.image = template
+        } else {
+            // `swift run` does not load the .app resources; fall back to a
+            // system glyph so the item is never blank.
+            let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+            let symbol = NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)?
+                .withSymbolConfiguration(configuration)
+            symbol?.isTemplate = true
+            item.button?.image = symbol ?? NSImage(named: NSImage.Name("AppIcon"))
+        }
         item.button?.imageScaling = .scaleProportionallyDown
         item.button?.target = self
         item.button?.action = #selector(openMainPanel)
