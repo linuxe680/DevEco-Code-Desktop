@@ -322,6 +322,9 @@
 "Completed" = "已完成";
 "Error" = "错误";
 "Tool" = "工具";
+/* 工具输出溢出 */
+"… %d more lines" = "…还有 %d 行";
+"Show all" = "显示全部";
 "Read" = "读取";
 "Write" = "写入";
 "Edit" = "编辑";

@@ -1670,12 +1670,12 @@ struct ChatView: View {
                     .padding(.bottom, 8)
                 }
                 .background(Theme.composerFill)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .stroke(dragHover ? Color.accentColor : Theme.softStroke, lineWidth: dragHover ? 2 : 1)
                 )
-                .shadow(color: .black.opacity(0.10), radius: 14, y: 5)
+                .shadow(color: Theme.composerShadow, radius: 12, y: 4)
                 .frame(maxWidth: contentMaxWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 24)
@@ -1698,6 +1698,12 @@ struct ChatView: View {
             } else if !store.isSending {
                 focusTrigger += 1
             }
+        }
+        .onChange(of: store.composerFocusToken) { _ in
+            // Edit & resend can refill the composer with text identical to
+            // what was already typed. `draft` then does not change and the
+            // observer above never fires, leaving focus wherever it was.
+            if !store.isSending { focusTrigger += 1 }
         }
         .onChange(of: store.selectedSessionID) { _ in
             isNearBottom = true

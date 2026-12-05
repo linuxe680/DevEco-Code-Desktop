@@ -11,7 +11,18 @@ struct TranscriptOverview: View {
 
     @State private var dragProgress: CGFloat?
 
+    /// One tick per message made a 3,000-message session build 3,000 Capsules
+    /// on every scroll update. The rail is 12pt wide, so beyond this density
+    /// the ticks are indistinguishable anyway.
+    static let maxTicks = 120
+
+    static func tickCount(for messageCount: Int) -> Int {
+        min(max(0, messageCount), maxTicks)
+    }
+
     private var value: CGFloat { dragProgress ?? progress }
+
+    private var tickCount: Int { Self.tickCount(for: messageCount) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -21,13 +32,13 @@ struct TranscriptOverview: View {
                     .fill(Color.secondary.opacity(0.12))
                     .frame(width: 3)
 
-                if messageCount > 1 {
-                    ForEach(0..<messageCount, id: \.self) { index in
+                if tickCount > 1 {
+                    ForEach(0..<tickCount, id: \.self) { index in
                         Capsule()
-                            .fill(index == lastMatchIndex ? Color.accentColor : Color.secondary.opacity(0.45))
-                            .frame(width: index == lastMatchIndex ? 7 : 5, height: 1)
-                            .offset(x: index == lastMatchIndex ? -2 : -1,
-                                    y: height * CGFloat(index) / CGFloat(max(1, messageCount - 1)))
+                            .fill(index == lastTickIndex ? Color.accentColor : Color.secondary.opacity(0.45))
+                            .frame(width: index == lastTickIndex ? 7 : 5, height: 1)
+                            .offset(x: index == lastTickIndex ? -2 : -1,
+                                    y: height * CGFloat(index) / CGFloat(max(1, tickCount - 1)))
                     }
                 }
 
@@ -52,8 +63,8 @@ struct TranscriptOverview: View {
         .help(NSLocalizedString("Conversation overview", comment: ""))
     }
 
-    private var lastMatchIndex: Int {
-        Int((value * CGFloat(max(0, messageCount - 1))).rounded())
+    private var lastTickIndex: Int {
+        Int((value * CGFloat(max(0, tickCount - 1))).rounded())
     }
 }
 

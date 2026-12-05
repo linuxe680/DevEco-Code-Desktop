@@ -665,7 +665,7 @@ struct ToolCardView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(toolTint)
                         .frame(width: 28, height: 28)
-                        .background(toolTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        .background(toolTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -684,7 +684,7 @@ struct ToolCardView: View {
                                     .foregroundStyle(toolTint)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
-                                    .background(toolTint.opacity(0.10), in: Capsule())
+                                    .background(Theme.refinedIconFill, in: Capsule())
                             }
                         }
                         if let summary = state?.summary, summary != headline, isExpanded {
@@ -739,8 +739,11 @@ struct ToolCardView: View {
                     if ToolTrace.looksLikeRawTrace(output) {
                         TaskTraceCard(part: Part(type: "task", text: output), embedded: true)
                     } else {
-                        MarkdownContentView(content: output)
-                        sectionLabel(NSLocalizedString("Copy", comment: ""), content: output)
+                        // Raw tool text must not go through the Markdown prose
+                        // parser: `# comment` became a heading and diff lines
+                        // became bullets. ToolOutputView picks diff / terminal /
+                        // prose per output.
+                        ToolOutputView(tool: part.tool, output: output)
                     }
                 }
             }
@@ -763,11 +766,11 @@ struct ToolCardView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(isStopped ? Theme.subtleFill : Theme.canvas)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(isStopped ? Theme.subtleFill : Theme.refinedCardFill)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(isError && !isQuestionDismissed ? Color.red.opacity(0.45) : Theme.hairline)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(isError && !isQuestionDismissed ? Theme.refinedDangerStroke : Theme.refinedCardStroke)
         )
     }
 
@@ -1140,7 +1143,9 @@ struct QuestionBanner: View {
             let picked = store.questionDraft(for: request.id).selections[idx] ?? []
             if !picked.isEmpty { return true }
             let custom = store.questionDraft(for: request.id).customAnswers[idx] ?? ""
-            return !custom.trimmingCharacters(in: .whitespaces).isEmpty
+            // Match the trimming `QuestionCardState.answers` applies, otherwise
+            // a whitespace-only entry counts as complete but sends nothing.
+            return !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
@@ -1189,13 +1194,10 @@ struct QuestionBanner: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button(NSLocalizedString("Send Answers", comment: "")) {
-                    let answers = request.questions.indices.map { idx -> [String] in
-                        let draft = store.questionDraft(for: request.id)
-                        var picked = draft.selections[idx] ?? []
-                        let custom = draft.customAnswers[idx]?.trimmingCharacters(in: .whitespaces) ?? ""
-                        if !custom.isEmpty { picked.append(custom) }
-                        return picked
-                    }
+                    let answers = QuestionCardState.answers(
+                        for: request.questions,
+                        draft: store.questionDraft(for: request.id)
+                    )
                     Task { await store.answer(request, answers: answers) }
                 }
                 .buttonStyle(.bordered)
@@ -1220,7 +1222,19 @@ struct QuestionBanner: View {
     }
 
     private func isSelected(_ index: Int, _ label: String) -> Bool {
-        (store.questionDraft(for: request.id).selections[index] ?? []).contains(label)
+        let draft = store.questionDraft(for: request.id)
+        let custom = draft.customAnswers[index]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // Single choice sends exactly one answer and a typed answer wins
+        // (`QuestionCardState.answers`). Leaving the option highlighted made
+        // the card show two picks while only one was sent. The stored
+        // selection is kept, so clearing the text restores the highlight.
+        if !custom.isEmpty,
+           request.questions.indices.contains(index),
+           request.questions[index].multiple != true {
+            return false
+        }
+        return (draft.selections[index] ?? []).contains(label)
     }
 
     private func optionRow(index: Int, option: UserQuestionOption, question: UserQuestionInfo) -> some View {
@@ -1236,7 +1250,13 @@ struct QuestionBanner: View {
                 }
                 store.updateQuestionDraft(for: request.id) { $0.selections[index] = current }
             } else {
-                store.updateQuestionDraft(for: request.id) { $0.selections[index] = [option.label] }
+                store.updateQuestionDraft(for: request.id) { draft in
+                    draft.selections[index] = [option.label]
+                    // Single choice: the last action wins. Without this a
+                    // click after typing a custom answer looked dead, because
+                    // the typed text still overrode the pick when sending.
+                    draft.customAnswers[index] = ""
+                }
             }
         } label: {
             HStack(alignment: .top, spacing: 10) {
@@ -1261,13 +1281,13 @@ struct QuestionBanner: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.12) : Theme.cardFill)
+                    .fill(selected ? Theme.refinedIconFill : Theme.refinedSurfaceFill)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(selected ? Color.accentColor.opacity(0.55) : Theme.hairline, lineWidth: selected ? 2 : 1)
+                    .strokeBorder(selected ? Theme.refinedSelectedStroke : Theme.refinedSurfaceStroke, lineWidth: selected ? 2 : 1)
             }
-            .shadow(color: selected ? Color.accentColor.opacity(0.18) : .clear, radius: 6, y: 2)
+            .shadow(color: selected ? Theme.refinedSelectedShadow : .clear, radius: 6, y: 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

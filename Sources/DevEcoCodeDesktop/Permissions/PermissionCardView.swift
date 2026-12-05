@@ -85,7 +85,7 @@ struct PermissionCardView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(details.tint)
                     .frame(width: 22, height: 22)
-                    .background(details.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    .background(details.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -130,7 +130,11 @@ struct PermissionCardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 6))
+                .background(Theme.refinedSurfaceFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(Theme.hairline)
+                )
             }
 
             if let workspace = details.workspace, !workspace.isEmpty {
@@ -168,7 +172,7 @@ struct PermissionCardView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
-        .background(Theme.chromeFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.softStroke))
+        .background(Theme.refinedCardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.refinedCardStroke))
     }
 }

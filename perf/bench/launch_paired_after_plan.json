@@ -1,0 +1,138 @@
+{
+  "summary": {
+    "A": {
+      "n": 10,
+      "p50": 836.4,
+      "p75": 860.3,
+      "p95": 1642.2
+    },
+    "C": {
+      "n": 10,
+      "p50": 839.5,
+      "p75": 848.8,
+      "p95": 1280.8
+    }
+  },
+  "records": [
+    {
+      "trial": 1,
+      "variant": "A",
+      "ms": 1642.2,
+      "port": 4096
+    },
+    {
+      "trial": 2,
+      "variant": "C",
+      "ms": 1280.8,
+      "port": 4096
+    },
+    {
+      "trial": 3,
+      "variant": "A",
+      "ms": 966.9,
+      "port": 4096
+    },
+    {
+      "trial": 4,
+      "variant": "C",
+      "ms": 899.2,
+      "port": 4096
+    },
+    {
+      "trial": 5,
+      "variant": "A",
+      "ms": 817.3,
+      "port": 4096
+    },
+    {
+      "trial": 6,
+      "variant": "C",
+      "ms": 848.8,
+      "port": 4096
+    },
+    {
+      "trial": 7,
+      "variant": "A",
+      "ms": 807.4,
+      "port": 4096
+    },
+    {
+      "trial": 8,
+      "variant": "C",
+      "ms": 799.9,
+      "port": 4096
+    },
+    {
+      "trial": 9,
+      "variant": "A",
+      "ms": 836.4,
+      "port": 4096
+    },
+    {
+      "trial": 10,
+      "variant": "C",
+      "ms": 847.2,
+      "port": 4096
+    },
+    {
+      "trial": 11,
+      "variant": "A",
+      "ms": 801.1,
+      "port": 4096
+    },
+    {
+      "trial": 12,
+      "variant": "C",
+      "ms": 818.7,
+      "port": 4096
+    },
+    {
+      "trial": 13,
+      "variant": "A",
+      "ms": 807.7,
+      "port": 4096
+    },
+    {
+      "trial": 14,
+      "variant": "C",
+      "ms": 829.6,
+      "port": 4096
+    },
+    {
+      "trial": 15,
+      "variant": "A",
+      "ms": 855.5,
+      "port": 4096
+    },
+    {
+      "trial": 16,
+      "variant": "C",
+      "ms": 841.2,
+      "port": 4096
+    },
+    {
+      "trial": 17,
+      "variant": "A",
+      "ms": 838.9,
+      "port": 4096
+    },
+    {
+      "trial": 18,
+      "variant": "C",
+      "ms": 787.9,
+      "port": 4096
+    },
+    {
+      "trial": 19,
+      "variant": "A",
+      "ms": 860.3,
+      "port": 4096
+    },
+    {
+      "trial": 20,
+      "variant": "C",
+      "ms": 839.5,
+      "port": 4096
+    }
+  ]
+}

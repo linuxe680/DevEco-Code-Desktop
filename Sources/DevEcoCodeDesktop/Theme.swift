@@ -25,10 +25,21 @@ enum Theme {
     static let chipFill = Color.primary.opacity(0.06)
     static let subtleFill = Color.primary.opacity(0.035)
     static let hoverFill = Color.primary.opacity(0.07)
+    static let refinedSelectedFill = Color.primary.opacity(0.075)
+    static let refinedCardFill = Color.primary.opacity(0.038)
+    static let refinedSurfaceFill = Color.primary.opacity(0.045)
+    static let refinedIconFill = Color.accentColor.opacity(0.10)
+    static let refinedHoverStroke = Color.accentColor.opacity(0.28)
+    static let refinedSelectedStroke = Color.accentColor.opacity(0.55)
+    static let refinedSelectedShadow = Color.accentColor.opacity(0.18)
     // Strokes
     static let stroke = Color.secondary.opacity(0.28)
     static let softStroke = Color.secondary.opacity(0.18)
     static let hairline = Color.secondary.opacity(0.12)
+    static let refinedCardStroke = Color.secondary.opacity(0.22)
+    static let refinedSurfaceStroke = Color.secondary.opacity(0.18)
+    static let refinedDangerStroke = Color.red.opacity(0.45)
+    static let composerShadow = Color.black.opacity(0.08)
     // Use a neutral, low-saturation bubble; Codex keeps the transcript calm.
     static let userBubble = adaptive(light: 0xF2F2F2, dark: 0x232323)
 
@@ -147,6 +158,9 @@ enum Theme {
 enum ChatTypography {
     static let minFontSize = 13.0
     static let maxFontSize = 30.0
+    static let sidebarSection: CGFloat = 12.5
+    static let sidebarTitle: CGFloat = 15
+    static let sidebarMeta: CGFloat = 12.5
 
     static func body(_ value: Double) -> CGFloat {
         CGFloat(min(max(value, minFontSize), maxFontSize))
@@ -171,5 +185,9 @@ enum ChatTypography {
 
     static func lineSpacing(_ value: Double) -> CGFloat {
         max(2, body(value) * 0.28)
+    }
+
+    static func refinedDetail(_ value: Double) -> CGFloat {
+        max(12.5, body(value) - 1)
     }
 }

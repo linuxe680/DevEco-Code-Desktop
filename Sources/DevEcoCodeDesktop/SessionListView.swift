@@ -65,7 +65,7 @@ struct SessionListView: View {
 
             HStack(spacing: 8) {
                 Text(NSLocalizedString("Chats", comment: ""))
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: ChatTypography.sidebarTitle, weight: .semibold))
                 Spacer()
                 Menu {
                     ForEach(SessionSortOrder.allCases) { order in
@@ -109,11 +109,11 @@ struct SessionListView: View {
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13))
+                            .font(.system(size: 13.5))
                     .foregroundStyle(.tertiary)
                 TextField("Search sessions", text: $query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 14))
+                            .font(.system(size: ChatTypography.sidebarMeta))
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -126,8 +126,8 @@ struct SessionListView: View {
                 }
             }
             .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(Theme.chipFill, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.vertical, 7)
+            .background(Theme.chipFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .padding(.horizontal, 11)
             .padding(.bottom, 10)
 
@@ -264,6 +264,7 @@ struct SessionListView: View {
         }
         .font(.system(size: 12, weight: .semibold))
         .foregroundStyle(.tertiary)
+        .textCase(nil)
         .padding(.horizontal, 10)
         .padding(.top, 12)
         .padding(.bottom, 4)
@@ -273,9 +274,9 @@ struct SessionListView: View {
 
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: ChatTypography.sidebarSection, weight: .semibold))
             .foregroundStyle(.tertiary)
-            .textCase(.uppercase)
+            .textCase(nil)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .padding(.top, 12)
@@ -298,7 +299,7 @@ struct SessionListView: View {
                                 .foregroundStyle(Color.accentColor)
                         }
                         Text(session.displayTitle)
-                            .font(.system(size: 14, weight: selected ? .semibold : .medium))
+                            .font(.system(size: ChatTypography.body(14), weight: selected ? .semibold : .medium))
                             .foregroundStyle(.primary.opacity(selected ? 1 : 0.88))
                             .lineLimit(1)
                         if session.isSubagent {
@@ -328,19 +329,19 @@ struct SessionListView: View {
                 Spacer(minLength: 6)
                 if let updated = session.updatedAt {
                     Text(updated, format: .relative(presentation: .named))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
+                            .font(.system(size: ChatTypography.sidebarMeta))
+                            .foregroundStyle(.secondary.opacity(0.78))
                         .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 9)
-            .padding(.vertical, 8)
+            .padding(.vertical, 9)
             .background(
                 selected
-                    ? Color.primary.opacity(0.09)
+                    ? Theme.refinedSelectedFill
                     : (hovered ? Theme.hoverFill : Color.clear),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
             )
             .contentShape(Rectangle())
         }

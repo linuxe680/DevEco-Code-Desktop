@@ -928,6 +928,28 @@ struct QuestionDraft {
 /// card would otherwise spin forever. Kept out of the view so the rule can
 /// be unit-tested without a live server.
 enum QuestionCardState {
+    /// Builds the `answers` payload, one array per question.
+    ///
+    /// Single choice means one answer. A typed custom answer replaces the
+    /// picked option there; appending sent two values for one question and the
+    /// server kept whichever it liked, silently dropping the other. Multi-select
+    /// treats "Other" as one more option, so it appends.
+    static func answers(
+        for questions: [UserQuestionInfo],
+        draft: QuestionDraft
+    ) -> [[String]] {
+        questions.enumerated().map { index, question in
+            let picked = draft.selections[index] ?? []
+            let custom = draft.customAnswers[index]?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !custom.isEmpty else { return picked }
+            if question.multiple == true {
+                return picked + [custom]
+            }
+            return [custom]
+        }
+    }
+
     static func resultSummary(_ output: String) -> String? {
         let text = output.replacingOccurrences(of: "\\n", with: "\n")
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

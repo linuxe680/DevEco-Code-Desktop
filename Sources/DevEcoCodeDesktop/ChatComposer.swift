@@ -78,17 +78,17 @@ struct StarterPromptButton: View {
         Button(action: action) {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Color.accentColor)
-                    .frame(width: 30, height: 30)
-                    .background(Color.accentColor.opacity(0.10))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .frame(width: 32, height: 32)
+                    .background(Theme.refinedIconFill)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.system(size: 14, weight: .semibold))
                     Text(detail)
-                        .font(.system(size: 13))
+                        .font(.system(size: ChatTypography.refinedDetail(14)))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
@@ -99,14 +99,14 @@ struct StarterPromptButton: View {
                     .font(.system(size: 12))
                     .foregroundStyle(hovered ? Color.accentColor : Color.secondary)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovered ? Color.accentColor.opacity(0.07) : Theme.cardFill)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .background(hovered ? Theme.refinedIconFill : Theme.refinedCardFill)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(hovered ? Color.accentColor.opacity(0.28) : Theme.softStroke)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(hovered ? Theme.refinedHoverStroke : Theme.refinedCardStroke)
             )
             .contentShape(Rectangle())
         }

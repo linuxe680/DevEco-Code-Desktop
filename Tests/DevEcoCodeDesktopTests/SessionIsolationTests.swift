@@ -850,6 +850,25 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertEqual(parts.first(where: { $0.id == "p_saved" })?.text, "saved text")
     }
 
+    /// A manual stream retry clears tombstones before re-arming runs from the
+    /// last known status. A deleted session's stale `busy` marker must not be
+    /// resurrected into the active set, or it keeps polling and blocks sends.
+    func testRestoredActiveSessionsExcludeMissingRows() {
+        let active = SessionStore.restorableActiveSessionIDs(
+            statuses: [
+                "s_live": "busy",
+                "s_deleted": "busy",
+                "s_idle": "idle",
+            ],
+            sessions: [
+                Session(id: "s_live", title: "live", directory: nil, time: nil, revert: nil),
+                Session(id: "s_idle", title: "idle", directory: nil, time: nil, revert: nil),
+            ]
+        )
+
+        XCTAssertEqual(active, ["s_live"])
+    }
+
     /// A snapshot is authoritative about which messages exist. A local card
     /// that the server no longer returns must not be re-appended to the end
     /// of the transcript, or a revert/delete would visually resurrect it.

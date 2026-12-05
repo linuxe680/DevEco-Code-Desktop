@@ -215,21 +215,26 @@ struct MessageBubble: View {
                 Button(NSLocalizedString("Edit & resend…", comment: "")) {
                     Task { await store.editMessage(message) }
                 }
+                // `isStreamingThis` is false for user messages by construction
+                // (typewriting only applies to the trailing assistant turn), so
+                // it never disabled anything here. Both rollback actions race
+                // the in-flight turn and must key off the session state.
+                .disabled(store.isSending)
                 Button(NSLocalizedString("Revert to here…", comment: "")) {
                     Task { await store.revert(to: message) }
                 }
-                .disabled(isStreamingThis)
+                .disabled(store.isSending)
             } else {
                 if isLastMessage {
                     Button(NSLocalizedString("Regenerate", comment: "")) {
                         Task { await store.regenerateLastResponse() }
                     }
-                    .disabled(isStreamingThis)
+                    .disabled(store.isSending)
                 }
                 Button(NSLocalizedString("Revert to here…", comment: "")) {
                     Task { await store.revert(to: message) }
                 }
-                .disabled(isStreamingThis)
+                .disabled(store.isSending)
             }
         }
         .onChange(of: isStreamingThis) { streaming in
@@ -285,7 +290,11 @@ struct MessageBubble: View {
         .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.hairline)
+        )
     }
 
     private var assistantMessage: some View {
@@ -453,19 +462,22 @@ struct MessageBubble: View {
                 actionButton("pencil", help: NSLocalizedString("Edit & resend…", comment: "")) {
                     Task { await store.editMessage(message) }
                 }
+                .disabled(store.isSending)
             } else if isLastMessage {
                 actionButton("arrow.clockwise", help: NSLocalizedString("Regenerate", comment: "")) {
                     Task { await store.regenerateLastResponse() }
                 }
+                .disabled(store.isSending)
             }
             actionButton("clock.arrow.circlepath", help: NSLocalizedString("Revert to here…", comment: "")) {
                 Task { await store.revert(to: message) }
             }
+            .disabled(store.isSending)
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 3)
-        .background(Theme.chromeFill, in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.softStroke))
+        .background(Theme.chromeFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.refinedSurfaceStroke))
         .padding(.horizontal, 6)
     }
 

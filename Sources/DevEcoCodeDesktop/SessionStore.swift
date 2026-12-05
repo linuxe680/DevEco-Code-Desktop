@@ -381,7 +381,7 @@ final class SessionStore: ObservableObject {
     }
 
     /// Tiny preview for the attachment chip.
-    private static func thumbnailData(from data: Data) -> Data? {
+    static func thumbnailData(from data: Data) -> Data? {
         guard let resized = scaledPixelImage(from: data, maxDimension: 64) else { return nil }
         guard let tiff = resized.tiffRepresentation,
               let rep = NSBitmapImageRep(data: tiff),
@@ -435,6 +435,16 @@ final class SessionStore: ObservableObject {
             url: url.absoluteString,
             thumbnail: nil
         ))
+    }
+
+    /// Rebuilds the chip preview when an attachment is restored from history
+    /// (edit & resend). Pasted images carry a `data:` URL, so the bytes are
+    /// available without touching disk; project files have no inline preview.
+    static func attachmentThumbnail(url: String, mime: String?) -> Data? {
+        guard (mime ?? "").hasPrefix("image/"), url.hasPrefix("data:") else { return nil }
+        guard let dataURL = URL(string: url),
+              let data = try? Data(contentsOf: dataURL) else { return nil }
+        return thumbnailData(from: data)
     }
 
     func removeAttachment(_ attachment: PendingAttachment) {
@@ -541,6 +551,14 @@ final class SessionStore: ObservableObject {
     }
 
     func bumpDraftToken() { draftToken = UUID() }
+
+    /// Bumped when the store filled the composer on the user's behalf and the
+    /// input should take focus. `draftToken` alone cannot express this: it also
+    /// changes for programmatic clears, and stealing focus then would fight
+    /// the user. ChatView watches this and bumps its focus trigger.
+    @Published private(set) var composerFocusToken = UUID()
+
+    func requestComposerFocus() { composerFocusToken = UUID() }
     @Published var selectedModel: String? {
         didSet {
             if oldValue != selectedModel {
@@ -977,9 +995,10 @@ final class SessionStore: ObservableObject {
         // Still-generating sessions lose their run marker when the stale
         // state is cleared. Re-arm it from the last known status so a later
         // idle event still marks unread and refreshes the cached transcript.
-        for (id, status) in sessionStatuses where status != "idle" {
-            activeSessionIDs.insert(id)
-        }
+        activeSessionIDs.formUnion(Self.restorableActiveSessionIDs(
+            statuses: sessionStatuses,
+            sessions: sessions
+        ))
         messageLoadTasks.values.forEach { $0.cancel() }
         messageLoadTasks = [:]
         clearPendingDeltas()
@@ -1046,6 +1065,20 @@ final class SessionStore: ObservableObject {
         dismissedQuestionIDs.removeAll()
         dismissedPermissionIDs.removeAll()
         inlineErrorsBySession = [:]
+    }
+
+    /// `clearStaleServerState()` also drops tombstones, so a deleted session's
+    /// stale `busy` status would otherwise be re-armed after a manual stream
+    /// retry and keep polling/send guards alive for a conversation that is no
+    /// longer in the local list.
+    nonisolated static func restorableActiveSessionIDs(
+        statuses: [String: String],
+        sessions: [Session]
+    ) -> Set<String> {
+        let known = Set(sessions.map(\.id))
+        return Set(statuses.compactMap { id, status in
+            status != "idle" && known.contains(id) ? id : nil
+        })
     }
 
     func disconnect() {
@@ -2598,7 +2631,9 @@ final class SessionStore: ObservableObject {
                 mime: part.mime ?? "application/octet-stream",
                 filename: part.filename,
                 url: url,
-                thumbnail: nil
+                // Without a thumbnail a restored screenshot showed up as a
+                // generic file chip instead of the image it is.
+                thumbnail: Self.attachmentThumbnail(url: url, mime: part.mime)
             )
         }
         do {
@@ -2632,6 +2667,9 @@ final class SessionStore: ObservableObject {
                 }
             }
             if draft != oldDraft { draftToken = UUID() }
+            // The user asked to edit this message; put the caret in the
+            // composer so Enter resends without an extra click.
+            requestComposerFocus()
         } catch {
             guard generation == connectionGeneration, api === self.api else { return }
             guard !isDeleted(id) else { return }
@@ -3978,7 +4016,7 @@ final class SessionStore: ObservableObject {
                     mime: part.mime ?? "application/octet-stream",
                     filename: part.filename,
                     url: url,
-                    thumbnail: nil
+                    thumbnail: Self.attachmentThumbnail(url: url, mime: part.mime)
                 )
             }
         )

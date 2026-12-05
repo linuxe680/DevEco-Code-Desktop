@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>方向 B · ZCode 工作台版</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root { --bg:#111316; --panel:#171a1f; --panel2:#1d2127; --line:#2a2f37; --text:#e8eaed; --muted:#9aa0a8; --blue:#66a3ff; --blue2:#243a5f; --green:#4cc38a; --orange:#e5a13a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#08090b; color:var(--text); font:13.5px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif; }
+  .window { width:1440px; height:900px; margin:24px auto; border:1px solid #343942; border-radius:12px; background:var(--bg); overflow:hidden; display:grid; grid-template-columns:64px 300px 1fr; box-shadow:0 24px 80px #0008; }
+  .rail { background:#101216; border-right:1px solid var(--line); display:flex; flex-direction:column; align-items:center; padding-top:58px; gap:14px; }
+  .rail .logo { width:34px; height:34px; border-radius:10px; background:linear-gradient(140deg,#3976ff,#8a5cff); display:grid; place-items:center; margin-bottom:20px; }
+  .rail button { width:38px;height:38px;border-radius:9px;border:0;background:transparent;color:#8d949e;font-size:18px; }
+  .rail button.active { color:var(--text); background:#222832; }
+  .sidebar { background:var(--panel); border-right:1px solid var(--line); padding:58px 12px 12px; }
+  .side-head { display:flex; align-items:center; justify-content:space-between; padding:0 6px 12px; }
+  .side-head h2 { margin:0; font-size:15px; font-weight:640; }
+  .search { height:34px; background:#111419; border:1px solid #252a32; border-radius:8px; display:flex; align-items:center; padding:0 10px; color:#727a85; margin-bottom:16px; }
+  .group { color:#7a828d; font-size:11px; letter-spacing:.04em; padding:8px 6px; border-bottom:1px solid #242931; margin-bottom:6px; }
+  .session { padding:10px 9px; border-radius:8px; display:flex; justify-content:space-between; gap:10px; color:#cbd1d8; }
+  .session.active { background:#232a35; box-shadow:inset 2px 0 var(--blue); }
+  .session span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .session small { color:#727a85; }
+  .main { display:flex; flex-direction:column; background:var(--bg); min-width:0; }
+  .topbar { height:58px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; padding:0 18px; }
+  .crumb { display:flex; align-items:center; gap:8px; color:#98a0aa; font:12px ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .toolbar { display:flex; gap:6px; align-items:center; }
+  .tool { height:30px; min-width:30px; padding:0 9px; border:1px solid #2a3038; border-radius:7px; background:#181c22; color:#aeb5be; display:grid; place-items:center; font-size:12px; }
+  .tool.primary { color:#dce9ff; background:var(--blue2); border-color:#315487; }
+  .status { color:var(--green); font-size:11px; padding-right:6px; }
+  .content { flex:1; padding:72px 98px 24px; overflow:hidden; }
+  .panel { max-width:760px; }
+  .eyebrow { color:#6f7b89; font-size:11px; letter-spacing:.12em; text-transform:uppercase; margin-bottom:14px; }
+  h1 { margin:0; font-size:25px; letter-spacing:-.025em; }
+  .sub { color:#8f97a2; margin-top:7px; }
+  .project { margin:26px 0 18px; padding:12px 14px; background:#171b21; border:1px solid #272d36; border-radius:10px; display:flex; gap:12px; align-items:center; }
+  .project b { font-size:12px; color:#d5dae1; }
+  .project code { color:#7f8894; font-size:11.5px; }
+  .commands { display:grid; gap:8px; }
+  .cmd { display:grid; grid-template-columns:40px 1fr auto; gap:13px; align-items:center; padding:14px 15px; border-radius:9px; border:1px solid #272d36; background:#151920; transition:.15s; }
+  .cmd:hover { border-color:#3d536f; background:#18202b; }
+  .cmd .ic { width:34px;height:34px;border-radius:8px;background:#202936;color:#79aaff;display:grid;place-items:center; }
+  .cmd b { display:block;font-size:13.5px;margin-bottom:2px; }
+  .cmd p { margin:0;color:#7f8894;font-size:12px; }
+  .key { color:#5e6874;border:1px solid #2b323b;border-radius:5px;padding:2px 6px;font:11px ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .composer { margin:0 28px 24px; background:#171b21; border:1px solid #2b323b; border-radius:14px; padding:15px 16px 11px; }
+  .inputline { min-height:34px; color:#6e7783; }
+  .foot { display:flex; justify-content:space-between; align-items:center; border-top:1px solid #252b33; margin-top:9px; padding-top:9px; color:#7c8590; }
+  .model { color:#b8c6da; background:#202832; border:1px solid #2e3947; padding:4px 8px; border-radius:6px; font-size:11.5px; }
+  .send { width:30px;height:30px;border-radius:50%;background:#315b95;display:grid;place-items:center;color:#fff; }
+</style>
+</head>
+<body>
+<div class="window">
+  <aside class="rail">
+    <div class="logo">◆</div><button class="active">⌘</button><button>▦</button><button>◇</button><button>⚙</button>
+  </aside>
+  <aside class="sidebar">
+    <div class="side-head"><h2>会话</h2><span>↕　✎</span></div>
+    <div class="search">⌕　搜索会话　⌘K</div>
+    <div class="group">PINNED</div>
+    <div class="session active"><span>新建会话</span><small>now</small></div>
+    <div class="group">TODAY</div>
+    <div class="session"><span>Read tool / Models.swift</span><small>3h</small></div>
+    <div class="session"><span>记忆整合 · dream</span><small>3h</small></div>
+    <div class="group">PROJECT · iDevEcoCode</div>
+    <div class="session"><span>新建会话</span><small>13m</small></div>
+    <div class="session"><span>新建会话</span><small>19m</small></div>
+  </aside>
+  <main class="main">
+    <div class="topbar">
+      <div class="crumb">⌘　/Users/godlims/Documents/iWorkSpace/iDevEcoCode</div>
+      <div class="toolbar"><span class="status">● ONLINE</span><span class="tool">•••</span><span class="tool">▤</span><span class="tool primary">PROJECT</span><span class="tool">⚙</span></div>
+    </div>
+    <section class="content">
+      <div class="panel">
+        <div class="eyebrow">NEW SESSION · WORKSPACE READY</div>
+        <h1>开始新对话</h1>
+        <div class="sub">让 DevEco 探索、修改或测试 “iDevEcoCode”。</div>
+        <div class="project"><b>CURRENT PROJECT</b><code>/Users/godlims/Documents/iWorkSpace/iDevEcoCode</code></div>
+        <div class="commands">
+          <div class="cmd"><div class="ic">◇</div><div><b>了解这个项目</b><p>说明项目架构、主要入口以及运行和测试方式。</p></div><span class="key">↵</span></div>
+          <div class="cmd"><div class="ic">⌁</div><div><b>查找并修复问题</b><p>找出影响最大的问题，修复根因并验证结果。</p></div><span class="key">↵</span></div>
+          <div class="cmd"><div class="ic">✓</div><div><b>运行并修复测试</b><p>运行测试套件，诊断失败原因并完成修复。</p></div><span class="key">↵</span></div>
+        </div>
+      </div>
+    </section>
+    <div class="composer"><div class="inputline">输入消息…　/ 使用命令</div><div class="foot"><span>＋　询问　0 / 200k · 0%</span><span class="model">Free Models Router · OpenRouter</span><span class="send">↑</span></div></div>
+  </main>
+</div>
+</body>
+</html>

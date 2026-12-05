@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>方向 A · 精致 Codex 版</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root { --bg:#ffffff; --sidebar:#f7f7f8; --chrome:#f7f7f7; --text:#202124; --muted:#777a80; --line:#e5e5e7; --soft:#f1f2f4; --accent:#2f6df6; --accent-soft:#e8efff; --green:#2f9e6b; --radius:12px; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#e9eaed; color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif; }
+  .window { width:1440px; height:900px; margin:24px auto; background:var(--bg); border:1px solid #d9dadd; border-radius:14px; overflow:hidden; display:grid; grid-template-columns:330px 1fr; box-shadow:0 24px 80px #0002; }
+  .sidebar { background:var(--sidebar); border-right:1px solid var(--line); padding:64px 14px 14px; position:relative; }
+  .traffic { position:absolute; top:18px; left:18px; display:flex; gap:8px; }
+  .traffic i { width:12px; height:12px; border-radius:50%; background:#d9dadd; }
+  .tabs { display:flex; gap:6px; margin-bottom:26px; }
+  .tab { width:38px; height:32px; display:grid; place-items:center; border-radius:9px; color:var(--muted); }
+  .tab.active { background:#fff; color:var(--text); box-shadow:0 1px 3px #0001; }
+  .side-head { display:flex; align-items:center; justify-content:space-between; padding:0 6px 14px; }
+  .side-head h2 { margin:0; font-size:16px; font-weight:650; letter-spacing:-.01em; }
+  .search { height:36px; margin:0 4px 14px; border-radius:9px; background:#eceef1; display:flex; align-items:center; gap:8px; padding:0 11px; color:#8b8e94; }
+  .group { margin:10px 4px 8px; font-size:12px; color:#8b8e94; display:flex; justify-content:space-between; }
+  .session { height:42px; border-radius:9px; display:flex; align-items:center; justify-content:space-between; padding:0 10px; color:#3c4046; }
+  .session.active { background:#e8eaee; font-weight:590; }
+  .session small { color:#9a9da3; font-variant-numeric:tabular-nums; }
+  .main { display:flex; flex-direction:column; min-width:0; }
+  .topbar { height:64px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; padding:0 24px; color:#6c7076; }
+  .path { display:flex; align-items:center; gap:8px; font-size:12px; }
+  .actions { display:flex; gap:8px; align-items:center; }
+  .icon { width:30px; height:30px; border-radius:8px; display:grid; place-items:center; color:#7b7f86; }
+  .status { width:8px; height:8px; background:var(--green); border-radius:50%; box-shadow:0 0 0 4px #2f9e6b18; }
+  .content { flex:1; display:flex; flex-direction:column; align-items:center; padding:78px 80px 28px; overflow:hidden; }
+  .hero { width:100%; max-width:720px; }
+  .hero-title { display:flex; align-items:center; gap:14px; margin-bottom:30px; }
+  .spark { width:48px; height:48px; border-radius:13px; background:var(--accent-soft); display:grid; place-items:center; color:var(--accent); font-size:22px; }
+  h1 { margin:0 0 5px; font-size:21px; letter-spacing:-.02em; }
+  .sub { color:#7b7f86; font-size:14px; }
+  .project { display:flex; align-items:center; gap:10px; padding:11px 13px; background:var(--soft); border:1px solid #e9eaec; border-radius:10px; margin-bottom:22px; }
+  .project b { font-size:13px; }
+  .project span { color:#85898f; font:12px ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .cards { display:flex; flex-direction:column; gap:10px; }
+  .card { display:grid; grid-template-columns:36px 1fr 22px; align-items:center; gap:12px; padding:14px 15px; border:1px solid var(--line); border-radius:11px; background:#fff; transition:.16s ease; }
+  .card:hover { border-color:#cbd2df; box-shadow:0 5px 18px #1e2a4410; transform:translateY(-1px); }
+  .badge { width:34px; height:34px; border-radius:9px; background:#f1f5ff; color:#4f74d1; display:grid; place-items:center; }
+  .card b { display:block; font-size:14px; margin-bottom:2px; }
+  .card p { margin:0; color:#85898f; font-size:12.5px; }
+  .card .arrow { color:#9aa0aa; }
+  .composer { margin:auto 36px 0; border:1px solid #dfe1e5; border-radius:16px; background:#fff; box-shadow:0 10px 30px #0000000d; padding:16px 17px 12px; }
+  .inputline { height:38px; color:#a4a7ac; display:flex; align-items:center; }
+  .composer-foot { display:flex; align-items:center; justify-content:space-between; margin-top:10px; color:#7b7f86; }
+  .model { border:1px solid var(--line); border-radius:8px; padding:5px 9px; font-size:12px; background:#fafafa; }
+  .send { width:32px; height:32px; border-radius:50%; background:#d9dce1; color:#fff; display:grid; place-items:center; }
+</style>
+</head>
+<body>
+<div class="window">
+  <aside class="sidebar">
+    <div class="traffic"><i></i><i></i><i></i></div>
+    <div class="tabs"><div class="tab active">◉</div><div class="tab">▦</div></div>
+    <div class="side-head"><h2>会话</h2><span>↕ &nbsp; ✎</span></div>
+    <div class="search">⌕&nbsp; 搜索会话</div>
+    <div class="group"><span>iDevEcoCode · 7</span><span>⌄</span></div>
+    <div class="session active"><span>新建会话</span><small>刚刚</small></div>
+    <div class="session"><span>新建会话</span><small>13 分钟前</small></div>
+    <div class="session"><span>Please use the Read tool…</span><small>3 小时前</small></div>
+    <div class="session"><span>💭 记忆整合 — 新建会话</span><small>3 小时前</small></div>
+  </aside>
+  <main class="main">
+    <div class="topbar">
+      <div class="path">▣&nbsp; /Users/godlims/Documents/iWorkSpace/iDevEcoCode</div>
+      <div class="actions"><span class="status"></span><span class="icon">•••</span><span class="icon">▤</span><span class="icon">⚙</span></div>
+    </div>
+    <section class="content">
+      <div class="hero">
+        <div class="hero-title"><div class="spark">✦</div><div><h1>开始新对话</h1><div class="sub">让 DevEco 探索、修改或测试 “iDevEcoCode”。</div></div></div>
+        <div class="project"><b>当前项目</b><span>/Users/godlims/Documents/iWorkSpace/iDevEcoCode</span></div>
+        <div class="cards">
+          <div class="card"><div class="badge">◇</div><div><b>了解这个项目</b><p>说明项目架构、主要入口以及运行和测试方式。</p></div><div class="arrow">↗</div></div>
+          <div class="card"><div class="badge">⌁</div><div><b>查找并修复问题</b><p>找出影响最大的问题，修复根因并验证结果。</p></div><div class="arrow">↗</div></div>
+          <div class="card"><div class="badge">✓</div><div><b>运行并修复测试</b><p>运行测试套件，诊断失败原因并完成修复。</p></div><div class="arrow">↗</div></div>
+        </div>
+      </div>
+    </section>
+    <div class="composer"><div class="inputline">输入消息…</div><div class="composer-foot"><span>＋ &nbsp; 询问 &nbsp;&nbsp; 0 / 200k · 0%</span><span class="model">Free Models Router · OpenRouter</span><span class="send">↑</span></div></div>
+  </main>
+</div>
+</body>
+</html>
