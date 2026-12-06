@@ -54,6 +54,22 @@ enum MCPStatus: Decodable, Equatable {
         }
     }
 
+    /// Localized label for the fixed states. `.unknown` is a server-reported
+    /// string we cannot have a translation for, so it is surfaced verbatim
+    /// instead of being run through `NSLocalizedString` (pointless for a
+    /// dynamic value, and it left the fixed states untranslated at the call
+    /// site when the raw `label` was passed in there).
+    var localizedLabel: String {
+        switch self {
+        case .connected: return NSLocalizedString("Connected", comment: "MCP status")
+        case .disabled: return NSLocalizedString("Disabled", comment: "MCP status")
+        case .failed: return NSLocalizedString("Failed", comment: "MCP status")
+        case .needsAuth: return NSLocalizedString("Needs authentication", comment: "MCP status")
+        case .needsClientRegistration: return NSLocalizedString("Needs client registration", comment: "MCP status")
+        case .unknown(let status): return status.isEmpty ? NSLocalizedString("Unknown", comment: "MCP status") : status
+        }
+    }
+
     var detail: String? {
         switch self {
         case .failed(let message), .needsClientRegistration(let message): return message

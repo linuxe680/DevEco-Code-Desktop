@@ -66,6 +66,40 @@ struct ActivityBar: View {
     }
 }
 
+/// Hosts the sticky `ActivityBar` and owns the running-tool scan. Pulling the
+/// scan out of `ChatView.body` means a transcript walk happens only when this
+/// subview's body re-evaluates (when `store.messages`/status change, or on the
+/// 5s tick) instead of on every parent body evaluation.
+struct ActivityStatusBar: View {
+    @EnvironmentObject var store: SessionStore
+
+    private var runningTool: Part? {
+        for message in store.messages.reversed() {
+            if let part = message.parts.last(where: { $0.type == "tool" && $0.state?.status == "running" }) {
+                return part
+            }
+        }
+        return nil
+    }
+
+    var body: some View {
+        // Periodic tick re-evaluates the stalled hint; the ActivityBar is the
+        // single generation indicator (composer keeps a mini one).
+        TimelineView(.periodic(from: .now, by: 5)) { _ in
+            let tool = runningTool
+            ActivityBar(
+                tool: tool,
+                todoProgress: store.todos.isEmpty ? nil : "\(store.todos.filter(\.isDone).count)/\(store.todos.count)",
+                retryInfo: store.retryInfo,
+                isThinking: tool == nil,
+                stalled: store.isStreamStalled
+            ) {
+                store.abort()
+            }
+        }
+    }
+}
+
 struct StarterPromptButton: View {
     let systemImage: String
     let title: String

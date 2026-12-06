@@ -48,10 +48,15 @@ enum ToolOutputClassifier {
 
     /// A unified diff is recognizable without a tool name: either a hunk
     /// header, a `diff --git` preamble, or the `---`/`+++` file-header pair.
+    ///
+    /// Only the head of the output is inspected: diff markers live at the top
+    /// (hunk headers, the `diff --git` preamble, the first file's header
+    /// pair), and scanning the whole body made every streaming delta an O(N)
+    /// pass over a growing string.
     static func looksLikeDiff(_ text: String) -> Bool {
         var sawOldHeader = false
         var sawNewHeader = false
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in text.prefix(8_192).split(separator: "\n", omittingEmptySubsequences: false) {
             if line.hasPrefix("diff --git ") { return true }
             if line.hasPrefix("@@ -") || line.hasPrefix("@@@ ") { return true }
             if line.hasPrefix("--- ") { sawOldHeader = true }
@@ -69,8 +74,10 @@ enum ToolOutputClassifier {
 
 /// Draws one tool result. Terminal and diff output is sliced before layout:
 /// rendering a 40k-line build log as a single `Text` freezes the window.
-/// Markdown prose is left whole — it is already parsed into blocks and the
-/// Markdown pipeline caps its own cache entries.
+/// Markdown prose keeps the Markdown pipeline, but it is sliced with the same
+/// line ceiling: the pipeline's 16KB cache gate only decides *whether an
+/// entry is cached* — it is not a parse limit, so an uncached multi-hundred-KB
+/// fetch result would otherwise be re-parsed in full on every streaming delta.
 struct ToolOutputView: View {
     let tool: String?
     let output: String
@@ -108,23 +115,48 @@ struct ToolOutputView: View {
     /// substrings first allocated one entry per line on every render — the very
     /// cost this view exists to avoid for a long build log.
     static func slice(_ text: String, limit: Int) -> Slice {
-        let newlineCount = text.utf8.reduce(0) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
-        let lineCount = newlineCount + 1
-        guard lineCount > limit, limit > 0 else {
-            let longest = text
-                .split(separator: "\n", omittingEmptySubsequences: false)
-                .reduce(0) { max($0, $1.utf8.count) }
-            return Slice(text: text, hiddenLines: 0, longestLine: longest)
+        let endsWithNewline = text.hasSuffix("\n")
+        guard limit > 0 else {
+            return Slice(text: text, hiddenLines: 0, longestLine: longestLine(of: text))
+        }
+        // Fast line count: one byte pass, no substring allocations. A trailing
+        // newline terminates the last line — it does not start a phantom one
+        // (terminal and Read output almost always end with `\n`, and counting
+        // it used to report "… 1 more lines" for a fully-shown output).
+        var newlineCount = 0
+        for byte in text.utf8 where byte == UInt8(ascii: "\n") { newlineCount += 1 }
+        let lineCount = newlineCount + (endsWithNewline ? 0 : 1)
+        guard lineCount > limit else {
+            return Slice(text: text, hiddenLines: 0, longestLine: longestLine(of: text))
         }
         let visible = text
             .split(separator: "\n", maxSplits: limit, omittingEmptySubsequences: false)
             .prefix(limit)
         let longest = visible.reduce(0) { max($0, $1.utf8.count) }
+        var slicedText = visible.joined(separator: "\n")
+        // Keep the slice byte-identical to the original prefix: a trailing
+        // newline is part of the shown content, not an extra hidden line.
+        if endsWithNewline { slicedText += "\n" }
         return Slice(
-            text: visible.joined(separator: "\n"),
+            text: slicedText,
             hiddenLines: lineCount - limit,
             longestLine: longest
         )
+    }
+
+    /// Longest line in bytes, single pass without materializing substrings.
+    private static func longestLine(of text: String) -> Int {
+        var longest = 0
+        var current = 0
+        for byte in text.utf8 {
+            if byte == UInt8(ascii: "\n") {
+                longest = max(longest, current)
+                current = 0
+            } else {
+                current += 1
+            }
+        }
+        return max(longest, current)
     }
 
     private var slice: Slice {
@@ -140,15 +172,16 @@ struct ToolOutputView: View {
             case .raw:
                 codeSurface(Text(sliced.text), sliced: sliced)
             case .markdown:
-                // Prose keeps the Markdown pipeline, but it still needs the
-                // copy action: the previous renderer attached one to every
-                // tool result, and dropping it here silently removed the only
-                // way to copy a web-fetch / task / memory body.
+                // Prose keeps the Markdown pipeline, but with the same line
+                // ceiling as raw/diff: beyond the cache gate every delta would
+                // otherwise re-parse the full body on the main thread. It
+                // still needs the copy action: the previous renderer attached
+                // one to every tool result, and dropping it here silently
+                // removed the only way to copy a web-fetch / task / memory
+                // body.
                 VStack(alignment: .leading, spacing: 6) {
-                    MarkdownContentView(content: output)
-                    if showsCopyAction {
-                        overflowFooter(hidden: 0)
-                    }
+                    MarkdownContentView(content: sliced.text)
+                    overflowFooter(hidden: sliced.hiddenLines)
                 }
             }
         }

@@ -121,8 +121,11 @@ enum AppSettings {
         // transcript body with Codex's 14px text while preserving larger
         // explicit user choices.
         if defaults.integer(forKey: Keys.settingsVersion) < 1 {
-            if let stored = defaults.object(forKey: Keys.chatFontSize) as? Double,
-               stored <= 16.0 {
+            // Read via `double(forKey:)` after a presence check (the same way
+            // the v2 step below does). `object(forKey:) as? Double` silently
+            // skips a value that was historically written as an integer.
+            if defaults.object(forKey: Keys.chatFontSize) != nil,
+               defaults.double(forKey: Keys.chatFontSize) <= 16.0 {
                 defaults.set(14.0, forKey: Keys.chatFontSize)
             }
             defaults.set(1, forKey: Keys.settingsVersion)
@@ -319,6 +322,20 @@ enum AppSettings {
     static var deniedPermissionRules: [String] {
         get { UserDefaults.standard.stringArray(forKey: Keys.deniedPermissionRules) ?? [] }
         set { UserDefaults.standard.set(newValue, forKey: Keys.deniedPermissionRules) }
+    }
+
+    /// Replace the client-side allow cache from the server's authoritative
+    /// saved list, dropping any key the user has since marked deny. Without
+    /// this a server refresh could reintroduce a key into BOTH lists, and the
+    /// deny/allow resolution order (deny wins) would then disagree with the
+    /// server. Keeps the "a key lives in at most one list" invariant.
+    static func applyServerSavedRules(_ rules: [String]) {
+        let allowSet = Set(rules)
+        let deny = deniedPermissionRules.filter { !allowSet.contains($0) }
+        if deny.count != deniedPermissionRules.count {
+            deniedPermissionRules = deny
+        }
+        savedPermissionRules = rules
     }
 
     /// Most recently picked model ids ("providerID/modelID"), newest first.

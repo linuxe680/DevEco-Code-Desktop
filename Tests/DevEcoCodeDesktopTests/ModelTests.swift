@@ -14,6 +14,27 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(object["nested"]?.objectValue?["k"], .null)
     }
 
+    /// `Int(Double)` traps on NaN/±infinity or out-of-range values. A malformed
+    /// server field must degrade to nil, never crash the process.
+    func testJSONValueIntValueRejectsNonFiniteAndOutOfRange() {
+        XCTAssertNil(JSONValue.number(.nan).intValue)
+        XCTAssertNil(JSONValue.number(.infinity).intValue)
+        XCTAssertNil(JSONValue.number(-.infinity).intValue)
+        XCTAssertNil(JSONValue.number(1e400).intValue, "1e400 overflows Int")
+        // `Double(Int.max)` rounds up to exactly 2^63, which is one past Int.max
+        // and would trap on `Int(...)`. The guard must exclude it.
+        XCTAssertNil(JSONValue.number(Double(Int.max)).intValue)
+        XCTAssertNil(JSONValue.number(9_223_372_036_854_775_808.0).intValue, "2^63 must be rejected")
+        // -2^63 is exactly Int.min and is representable, so it is allowed.
+        XCTAssertEqual(
+            JSONValue.number(-9_223_372_036_854_775_808.0).intValue,
+            Int.min
+        )
+        XCTAssertEqual(JSONValue.number(3).intValue, 3)
+        XCTAssertEqual(JSONValue.number(-7).intValue, -7)
+        XCTAssertEqual(JSONValue.number(0).intValue, 0)
+    }
+
     // MARK: Access mode
 
     func testAccessModeDefaultsToAskWithoutRules() {
@@ -817,5 +838,43 @@ extension ModelTests {
         let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
         let rows = TranscriptRowCache().rows(for: messages, revision: 1)
         XCTAssertNil(rows[0].thinking)
+    }
+
+    // MARK: - Decode robustness / ids / timestamps (round: P2-1/2/3)
+
+    /// A part without a server id must keep the SAME id across two decodes so
+    /// delta buffering / upserts can match it. (Previously a random UUID per
+    /// decode made the snapshot and SSE copies look like different parts.)
+    func testPartWithoutIDGetsStableDerivedID() throws {
+        let json = #"{"type":"text","text":"hello"}"#
+        let a = try JSONDecoder.deveco.decode(Part.self, from: Data(json.utf8))
+        let b = try JSONDecoder.deveco.decode(Part.self, from: Data(json.utf8))
+        XCTAssertEqual(a.id, b.id)
+        // Different content must not collide.
+        let c = try JSONDecoder.deveco.decode(Part.self, from: Data(#"{"type":"text","text":"world"}"#.utf8))
+        XCTAssertNotEqual(a.id, c.id)
+    }
+
+    /// One malformed message (missing role/type) must not fail the whole
+    /// conversation decode.
+    func testMalformedMessageFieldsDoNotFailWholeArray() throws {
+        let json = #"""
+        [
+          {"info":{"id":"m1","role":"user"},"parts":[{"type":"text","text":"hi"}]},
+          {"info":{"id":"m2"},"parts":[{"text":"no type"}]}
+        ]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        XCTAssertEqual(messages.count, 2)
+        XCTAssertEqual(messages[1].info.role, "assistant", "missing role defaults, not throws")
+    }
+
+    /// Timestamps below the millisecond threshold are treated as seconds so an
+    /// older server (or a field that switched units) doesn't paint 1970.
+    func testServerDateHandlesSecondsAndMilliseconds() {
+        let ms = serverDate(milliseconds: 1_700_000_000_000) // 2023-11 in ms
+        let sec = serverDate(milliseconds: 1_700_000_000)     // same instant in s
+        XCTAssertEqual(ms.timeIntervalSince1970, sec.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertEqual(ms.timeIntervalSince1970, 1_700_000_000, accuracy: 0.001)
     }
 }

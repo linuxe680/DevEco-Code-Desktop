@@ -221,7 +221,7 @@ private struct ToolsSettingsPane: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(name)
                                         .font(.system(size: 13, weight: .medium))
-                                    Text(NSLocalizedString(status.label, comment: ""))
+                                    Text(status.localizedLabel)
                                         .font(.caption)
                                         .foregroundStyle(status == .connected ? .green : .secondary)
                                     if let detail = status.detail, !detail.isEmpty {
@@ -857,15 +857,24 @@ private struct ServerSettingsPane: View {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         backupStatus = NSLocalizedString("Backing up…", comment: "")
-        Task.detached(priority: .userInitiated) {
+        let server = server
+        Task {
+            // `ditto` must not snapshot a live server: `deveco serve` writes
+            // its SQLite database continuously, and a mid-transaction copy
+            // can restore into a corrupted session store — exactly when the
+            // backup matters most. Match the restore flow: stop → copy → boot.
+            await server.stopAndWait()
             do {
-                try ServerManager.backupData(to: url)
+                try await Task.detached(priority: .userInitiated) {
+                    try ServerManager.backupData(to: url)
+                }.value
                 await MainActor.run {
                     backupFailed = false
                     backupStatus = String(
                         format: NSLocalizedString("Backed up to %@.", comment: ""),
                         url.lastPathComponent
                     )
+                    server.start()
                 }
             } catch {
                 await MainActor.run {
@@ -874,6 +883,7 @@ private struct ServerSettingsPane: View {
                         format: NSLocalizedString("Backup failed: %@", comment: ""),
                         UserFacingError.message(error)
                     )
+                    server.start()
                 }
             }
         }
@@ -899,6 +909,11 @@ private struct ServerSettingsPane: View {
         backupStatus = NSLocalizedString("Restoring…", comment: "")
         let server = server
         Task {
+            // Hold the lifecycle gate across the whole swap: a start() that
+            // slips in between stopAndWait() and the directory move would
+            // recreate an empty data directory and break the restore (with
+            // the old data orphaned as an unreferenced backup folder).
+            await MainActor.run { server.beginDataTransfer() }
             // Wait for the old server group to actually exit before swapping
             // the data directory; a live server may still hold its files.
             await server.stopAndWait()
@@ -907,6 +922,7 @@ private struct ServerSettingsPane: View {
                     try ServerManager.restoreData(from: url)
                 }.value
                 await MainActor.run {
+                    server.endDataTransfer()
                     backupFailed = false
                     backupStatus = String(
                         format: NSLocalizedString("Restored from %@.", comment: ""),
@@ -916,6 +932,7 @@ private struct ServerSettingsPane: View {
                 }
             } catch {
                 await MainActor.run {
+                    server.endDataTransfer()
                     backupFailed = true
                     backupStatus = String(
                         format: NSLocalizedString("Restore failed: %@", comment: ""),
@@ -1331,14 +1348,14 @@ private struct LogViewerSheet: View {
                     .font(.headline)
                 Text(String(
                     format: NSLocalizedString("%lld chars", comment: ""),
-                    Int64(server.logTail.count)
+                    Int64(server.logSnapshot.count)
                 ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button(NSLocalizedString("Copy All", comment: "")) {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(server.logTail, forType: .string)
+                    NSPasteboard.general.setString(server.logSnapshot, forType: .string)
                 }
                 .controlSize(.small)
                 Button(NSLocalizedString("Done", comment: "")) { dismiss() }
@@ -1350,18 +1367,20 @@ private struct LogViewerSheet: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    Text(server.logTail.isEmpty ? NSLocalizedString("(no output yet)", comment: "") : server.logTail)
+                    Text(server.logSnapshot.isEmpty ? NSLocalizedString("(no output yet)", comment: "") : server.logSnapshot)
                         .font(.system(size: 11, design: .monospaced))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
                         .id("log-bottom")
                 }
-                .onChange(of: server.logTail.count) { _ in
+                .onChange(of: server.logSnapshot.count) { _ in
                     proxy.scrollTo("log-bottom", anchor: .bottom)
                 }
             }
         }
         .frame(width: 720, height: 480)
+        .onAppear { server.beginLogViewer() }
+        .onDisappear { server.endLogViewer() }
     }
 }

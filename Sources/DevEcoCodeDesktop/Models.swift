@@ -1,5 +1,15 @@
 import Foundation
 
+/// Convert a server timestamp to a `Date`. deveco reports milliseconds on the
+/// wire, but some fields/versions have used seconds; a value below ~1e12
+/// seconds (year 33658 as ms, year 2001 as s) is far more plausibly seconds, so
+/// treat magnitudes below that as seconds rather than painting dates as 1970.
+/// (1e12 ms ≈ 2001-09; 1e12 s ≈ year 33658.)
+func serverDate(milliseconds raw: Double) -> Date {
+    let seconds = raw >= 1e12 ? raw / 1000 : raw
+    return Date(timeIntervalSince1970: seconds)
+}
+
 enum JSONValue: Codable, Equatable {
     case string(String)
     case number(Double)
@@ -62,8 +72,21 @@ enum JSONValue: Codable, Equatable {
     }
 
     var intValue: Int? {
-        if case .number(let value) = self { return Int(value) }
-        return nil
+        // `Int(Double)` traps at runtime on NaN/±infinity or values outside
+        // Int's range. A malformed server field (e.g. `1e400` decodes to
+        // +infinity) must degrade to nil, not crash the whole app.
+        //
+        // The bound matters: `Double(Int.max)` rounds *up* to 2^63, and
+        // `Int(2^63)` still traps, so `<= Double(Int.max)` is not safe. Compare
+        // against the exact 2^63 limits: +2^63 is excluded (Int.max is 2^63-1)
+        // while -2^63 is exactly Int.min and is allowed.
+        guard case .number(let value) = self,
+              value.isFinite,
+              value >= -9_223_372_036_854_775_808.0,   // -2^63 == Int.min
+              value <   9_223_372_036_854_775_808.0 else { //  2^63, one past Int.max
+            return nil
+        }
+        return Int(value)
     }
 
     var boolValue: Bool? {
@@ -143,7 +166,7 @@ struct Session: Identifiable, Codable {
 
     var updatedAt: Date? {
         guard let updated = time?.updated else { return nil }
-        return Date(timeIntervalSince1970: updated / 1000)
+        return serverDate(milliseconds: updated)
     }
 
     /// The server marks archived sessions with time.archived (a timestamp);
@@ -259,7 +282,7 @@ enum SessionAccessMode: String, CaseIterable, Identifiable {
     }
 }
 
-struct MessageRecord: Identifiable, Codable {
+struct MessageRecord: Identifiable, Codable, Equatable {
     var info: MessageInfo
     var parts: [Part]
 
@@ -292,7 +315,7 @@ struct CatalogResponse: Decodable {
     let all: [CatalogProvider]
 }
 
-struct MessageInfo: Codable {
+struct MessageInfo: Codable, Equatable {
     let id: String
     let role: String
     let modelID: String?
@@ -325,8 +348,12 @@ struct MessageInfo: Codable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        role = try container.decode(String.self, forKey: .role)
+        // A single malformed message used to fail the whole
+        // `GET /session/{id}/message` decode, leaving the conversation
+        // unopenable. `id` is required for identity but tolerated here with a
+        // fallback; `role` defaults to assistant.
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        role = try container.decodeIfPresent(String.self, forKey: .role) ?? "assistant"
         modelID = try container.decodeIfPresent(String.self, forKey: .modelID)
         providerID = try container.decodeIfPresent(String.self, forKey: .providerID)
         cost = try container.decodeIfPresent(Double.self, forKey: .cost)
@@ -349,13 +376,13 @@ struct MessageInfo: Codable {
     }
 
     var createdDate: Date? {
-        time?.created.map { Date(timeIntervalSince1970: $0 / 1000) }
+        time?.created.map(serverDate(milliseconds:))
     }
 }
 
 /// Usage counters reported on assistant messages; all optional so partial
 /// data from any server version still decodes.
-struct MessageTokens: Codable {
+struct MessageTokens: Codable, Equatable {
     let total: Double?
     let input: Double?
     let output: Double?
@@ -376,7 +403,7 @@ struct MessageTokens: Codable {
     }
 }
 
-struct TokenCache: Codable {
+struct TokenCache: Codable, Equatable {
     let read: Double?
     let write: Double?
 }
@@ -397,7 +424,7 @@ func compactTokenCount(_ value: Double) -> String {
 }
 
 /// Millisecond epochs; assistant messages also carry `completed`.
-struct MessageTime: Codable {
+struct MessageTime: Codable, Equatable {
     let created: Double?
     let completed: Double?
 }
@@ -494,7 +521,7 @@ struct FileDiff: Codable, Identifiable {
     var id: String { file }
 }
 
-struct Part: Identifiable, Codable {
+struct Part: Identifiable, Codable, Equatable {
     // Parts without a server-assigned id get a generated one at decode time.
     // A nil id would make every such part share one identity in ForEach.
     let id: String
@@ -519,10 +546,19 @@ struct Part: Identifiable, Codable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
-        type = try container.decode(String.self, forKey: .type)
-        text = try container.decodeIfPresent(String.self, forKey: .text)
-        tool = try container.decodeIfPresent(String.self, forKey: .tool)
+        let decodedType = try container.decodeIfPresent(String.self, forKey: .type) ?? "unknown"
+        let decodedText = try container.decodeIfPresent(String.self, forKey: .text)
+        let decodedTool = try container.decodeIfPresent(String.self, forKey: .tool)
+        let decodedURL = try container.decodeIfPresent(String.self, forKey: .url)
+        // A random UUID per decode made a part with no server id change
+        // identity between the snapshot and the SSE copy, so delta buffering
+        // and upserts missed it (duplicate or lost parts). Derive a stable id
+        // from type + content instead: same content → same id across decodes.
+        id = try container.decodeIfPresent(String.self, forKey: .id)
+            ?? Self.derivedID(type: decodedType, text: decodedText, tool: decodedTool, url: decodedURL)
+        type = decodedType
+        text = decodedText
+        tool = decodedTool
         state = try container.decodeIfPresent(ToolState.self, forKey: .state)
         mime = try container.decodeIfPresent(String.self, forKey: .mime)
         filename = try container.decodeIfPresent(String.self, forKey: .filename)
@@ -531,10 +567,22 @@ struct Part: Identifiable, Codable {
         ignored = try container.decodeIfPresent(Bool.self, forKey: .ignored)
     }
 
+    /// Stable id for a part the server didn't give one. Derived from type and
+    /// content so the same logical part keeps its identity across the snapshot
+    /// fetch and the SSE copy (a random UUID per decode broke delta matching).
+    private static func derivedID(type: String, text: String?, tool: String?, url: String?) -> String {
+        var hasher = Hasher()
+        hasher.combine(type)
+        hasher.combine(text)
+        hasher.combine(tool)
+        hasher.combine(url)
+        return "derived-\(type)-\(hasher.finalize())"
+    }
+
     init(id: String? = nil, type: String, text: String? = nil, tool: String? = nil, state: ToolState? = nil,
          mime: String? = nil, filename: String? = nil, url: String? = nil,
          synthetic: Bool? = nil, ignored: Bool? = nil) {
-        self.id = id ?? UUID().uuidString
+        self.id = id ?? Self.derivedID(type: type, text: text, tool: tool, url: url)
         self.type = type
         self.text = text
         self.tool = tool
@@ -550,12 +598,12 @@ struct Part: Identifiable, Codable {
     var isInjected: Bool { synthetic == true || ignored == true }
 }
 
-struct ToolTime: Codable {
+struct ToolTime: Codable, Equatable {
     let start: Double?
     let end: Double?
 }
 
-struct ToolState: Codable {
+struct ToolState: Codable, Equatable {
     /// Some server versions emit `state` as a plain status string ("running",
     /// "completed") while others emit an object. Accept both so one legacy
     /// message cannot make the whole session list fail to decode.

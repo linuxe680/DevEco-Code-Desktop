@@ -46,12 +46,15 @@ enum TranscriptExporter {
             .first
     }
 
-    private static func metaSuffix(_ info: MessageInfo) -> String {
+    /// Internal for tests: the timestamp must adapt between seconds and
+    /// milliseconds like `serverDate` (a seconds-granularity server would
+    /// otherwise export 1970 timestamps).
+    static func metaSuffix(_ info: MessageInfo) -> String {
         var pieces: [String] = []
         if let created = info.time?.created {
             let formatter = DateFormatter()
             formatter.dateFormat = "HH:mm"
-            pieces.append(formatter.string(from: Date(timeIntervalSince1970: created / 1000)))
+            pieces.append(formatter.string(from: serverDate(milliseconds: created)))
         }
         if let cost = info.cost, cost > 0 {
             pieces.append(String(format: "$%.4f", cost))
@@ -140,7 +143,12 @@ enum TranscriptExporter {
             guard !part.isInjected else { return }
             // Reasoning shares the same bookkeeping-line filtering as visible
             // text, and raw HTML would let the model close <details> early.
-            let visible = part.text.map { visiblePartText($0, useMarkdown: false) } ?? ""
+            // `visiblePartText(useMarkdown:)` only strips the `💡 …` notice
+            // lines in markdown mode, so filter them explicitly here — the
+            // plain (non-markdown) mode would otherwise leak them into the
+            // exported <details> block, unlike the text branch above.
+            let cleaned = part.text.map { removingSystemNoticeLines($0) } ?? ""
+            let visible = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
             if !visible.isEmpty {
                 let safe = visible.replacingOccurrences(
                     of: "</details>", with: "&lt;/details&gt;", options: .caseInsensitive

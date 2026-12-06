@@ -64,6 +64,17 @@ enum MarkdownCache {
     static func isCacheable(_ text: String) -> Bool {
         text.utf8.count <= maxCacheableContent
     }
+
+    /// NSCache `totalCostLimit` is in bytes, but caching a parsed
+    /// `[MarkdownSegment]` / `AttributedString` retains several times its source
+    /// UTF-8 size (runs, attributes, index storage). Charging the raw byte count
+    /// let the cache hold far more real memory than the nominal limit, which is
+    /// the real cause of "memory grows the longer the chat runs". Charge a
+    /// conservative multiple of the source size so the byte budget reflects
+    /// what is actually resident.
+    static func estimatedCost(_ text: String) -> Int {
+        max(1, text.utf8.count * 3)
+    }
 }
 
 /// Test hooks: NSCache returns the same box object on a hit, so tests can
@@ -145,7 +156,7 @@ func parseMarkdownSegments(_ content: String) -> [MarkdownSegment] {
     if MarkdownCache.isCacheable(content) {
         MarkdownCache.segments.setObject(
             CachedBox(segments), forKey: cacheKey,
-            cost: max(1, content.utf8.count)
+            cost: MarkdownCache.estimatedCost(content)
         )
     }
     return segments
@@ -352,7 +363,7 @@ func parseMarkdownProseBlocks(_ text: String) -> [MarkdownProseBlock] {
     if MarkdownCache.isCacheable(text) {
         MarkdownCache.proseBlocks.setObject(
             CachedBox(blocks), forKey: cacheKey,
-            cost: max(1, text.utf8.count)
+            cost: MarkdownCache.estimatedCost(text)
         )
     }
     return blocks
@@ -493,7 +504,7 @@ private struct MarkdownProseView: View {
         if MarkdownCache.isCacheable(text) {
             MarkdownCache.inline.setObject(
                 CachedBox(attributed), forKey: key,
-                cost: max(1, text.utf8.count)
+                cost: MarkdownCache.estimatedCost(text)
             )
         }
         return attributed

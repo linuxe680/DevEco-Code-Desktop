@@ -72,6 +72,14 @@ final class EventStream: NSObject, URLSessionDataDelegate {
 
     deinit {
         stalledCheck?.cancel()
+        // `URLSession` strongly retains its delegate (this object), and we hold
+        // the session — a retain cycle. Without invalidating here the stream
+        // (and its buffer / delegate) would never deallocate unless `disconnect`
+        // happened to be called. `invalidateAndCancel` breaks the cycle safely;
+        // it does not fire our callbacks.
+        task?.cancel()
+        session?.invalidateAndCancel()
+        session = nil
     }
 
     func connect(baseURL: URL) {

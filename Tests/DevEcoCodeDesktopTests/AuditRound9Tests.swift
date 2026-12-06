@@ -75,11 +75,15 @@ final class AuditRound9Tests: XCTestCase {
 
     // MARK: - Tool output slicing
 
-    func testSliceCountsTrailingBlankLine() {
+    func testSliceDoesNotCountTrailingNewlineAsPhantomLine() {
+        // A trailing `\n` terminates the last line — it does not start a
+        // phantom blank one. The old counting reported "… 1 more lines" for
+        // a fully-shown output that merely ended with a newline (terminal
+        // and Read output almost always do).
         let text = "a\nb\n"
         let slice = ToolOutputView.slice(text, limit: 2)
-        XCTAssertEqual(slice.text, "a\nb")
-        XCTAssertEqual(slice.hiddenLines, 1)
+        XCTAssertEqual(slice.text, "a\nb\n")
+        XCTAssertEqual(slice.hiddenLines, 0)
     }
 
     func testSliceOneShortOfLimitKeepsEverything() {

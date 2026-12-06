@@ -80,6 +80,15 @@ final class TranscriptRowCache {
     private var checkpoint = FoldState()
     private var checkpointSignature: UInt64 = 0
 
+    /// Per-message fingerprint cache. `prefixMarkers`/`prefixValues` mirror
+    /// the sealed prefix positionally; the dictionary additionally remembers
+    /// fingerprints by message id so a full rebuild (session switch, revert —
+    /// anything that changes the array length) can reuse byte-scan results
+    /// for messages whose cheap marker still matches.
+    private var fingerprintCache: [String: (marker: UInt64, value: UInt64)] = [:]
+    private var prefixMarkers: [UInt64] = []
+    private var prefixValues: [UInt64] = []
+
     /// Whole-result memo. `SessionStore.transcriptRevision` bumps on every
     /// transcript mutation, so an unchanged revision with an unchanged count
     /// means the same rows — no fold, no assembly. Saves the work `body`
@@ -131,7 +140,7 @@ final class TranscriptRowCache {
         // The last message is the only one a stream mutates; everything
         // before it is sealed.
         let sealedCount = max(0, messages.count - 1)
-        let signature = Self.signature(of: messages, count: sealedCount)
+        let signature = prefixSignature(for: messages, count: sealedCount)
         if signature != checkpointSignature || checkpoint.foldedCount != sealedCount {
             var state = FoldState()
             for index in 0..<sealedCount { fold(messages[index], into: &state) }
@@ -143,6 +152,53 @@ final class TranscriptRowCache {
         for index in sealedCount..<messages.count { fold(messages[index], into: &tail) }
         closeRuns(&tail)
         return tail
+    }
+
+    /// Cached variant of `signature(of:count:)`. Recomputing the full byte
+    /// fingerprint of every sealed message on every streaming delta cost
+    /// O(sealed bytes) per tick — the checkpoint's incremental win was largely
+    /// eaten by the staleness check itself. Now each message's full value is
+    /// only recomputed when its cheap structural marker changed, so a delta
+    /// pays O(sealed messages × small hashing) and byte scans only for the
+    /// (rare) messages that actually changed.
+    private func prefixSignature(for messages: [MessageRecord], count: Int) -> UInt64 {
+        var hasher = Hasher()
+        hasher.combine(count)
+        let arraysMatch = prefixMarkers.count == count
+        var rebuiltMarkers: [UInt64] = []
+        var rebuiltValues: [UInt64] = []
+        if !arraysMatch {
+            rebuiltMarkers.reserveCapacity(count)
+            rebuiltValues.reserveCapacity(count)
+        }
+        for index in 0..<count {
+            let message = messages[index]
+            let marker = Self.marker(of: message)
+            let value: UInt64
+            if arraysMatch, marker == prefixMarkers[index] {
+                value = prefixValues[index]
+            } else if let cached = fingerprintCache[message.info.id], cached.marker == marker {
+                value = cached.value
+            } else {
+                value = Self.messageFingerprint(of: message)
+                fingerprintCache[message.info.id] = (marker, value)
+            }
+            hasher.combine(value)
+            if arraysMatch {
+                if marker != prefixMarkers[index] {
+                    prefixMarkers[index] = marker
+                    prefixValues[index] = value
+                }
+            } else {
+                rebuiltMarkers.append(marker)
+                rebuiltValues.append(value)
+            }
+        }
+        if !arraysMatch {
+            prefixMarkers = rebuiltMarkers
+            prefixValues = rebuiltValues
+        }
+        return UInt64(bitPattern: Int64(hasher.finalize()))
     }
 
     /// Pairs decorations with the caller's current messages. Reading a
@@ -192,30 +248,82 @@ final class TranscriptRowCache {
     /// O(parts) fingerprint of the sealed prefix: no string copies, no
     /// allocations. Covers every input the decorations read — appends,
     /// new/removed parts, edits (text length), tool status/title/output/error
-    /// lengths and tool timing. Rewriting a sealed string with one of the
-    /// same length is the one edit it cannot see; the next structural change
-    /// rebuilds the prefix, so it self-heals.
+    /// lengths and tool timing, the tool `input` JSON, attachment metadata
+    /// (mime/filename/url) and the synthetic/ignored flags. Rewriting a
+    /// sealed string with one of the same length is the one edit the cheap
+    /// *marker* cannot see; the per-message value cache keys its validation
+    /// on that marker, so such an edit keeps the cached value until the next
+    /// structural change rebuilds the prefix (it self-heals). Decorations
+    /// never embed message text (rows pair current messages), so nothing
+    /// stale prose can surface; grouped reasoning text is the one exception.
     static func signature(of messages: [MessageRecord], count: Int) -> UInt64 {
         var hasher = Hasher()
         hasher.combine(count)
         for index in 0..<count {
-            let message = messages[index]
-            hasher.combine(message.info.id)
-            hasher.combine(message.info.role)
-            hasher.combine(message.info.createdDate?.timeIntervalSince1970)
-            hasher.combine(message.parts.count)
-            for part in message.parts {
-                hasher.combine(part.id)
-                hasher.combine(part.type)
-                hasher.combine(part.text.map(textFingerprint))
-                hasher.combine(part.tool)
-                hasher.combine(part.state?.status)
-                hasher.combine(part.state?.title.map(textFingerprint))
-                hasher.combine(part.state?.output.map(textFingerprint))
-                hasher.combine(part.state?.error.map(textFingerprint))
-                hasher.combine(part.state?.time?.start)
-                hasher.combine(part.state?.time?.end)
-            }
+            hasher.combine(messageFingerprint(of: messages[index]))
+        }
+        return UInt64(bitPattern: Int64(hasher.finalize()))
+    }
+
+    /// Full per-message fingerprint: every field the decorations — and the
+    /// tool cards reading `state.input` / attachment chips — can render.
+    /// Byte scans per string; O(1) per message via the marker cache above.
+    static func messageFingerprint(of message: MessageRecord) -> UInt64 {
+        var hasher = Hasher()
+        hasher.combine(message.info.id)
+        hasher.combine(message.info.role)
+        hasher.combine(message.info.createdDate?.timeIntervalSince1970)
+        hasher.combine(message.parts.count)
+        for part in message.parts {
+            hasher.combine(part.id)
+            hasher.combine(part.type)
+            hasher.combine(part.tool)
+            hasher.combine(part.text.map(textFingerprint))
+            hasher.combine(part.state?.status)
+            hasher.combine(part.state?.title.map(textFingerprint))
+            hasher.combine(part.state?.output.map(textFingerprint))
+            hasher.combine(part.state?.error.map(textFingerprint))
+            hasher.combine(part.state?.input.map(jsonFingerprint))
+            hasher.combine(part.mime.map(textFingerprint))
+            hasher.combine(part.filename.map(textFingerprint))
+            hasher.combine(part.url.map(textFingerprint))
+            hasher.combine(part.synthetic)
+            hasher.combine(part.ignored)
+            hasher.combine(part.state?.time?.start)
+            hasher.combine(part.state?.time?.end)
+        }
+        return UInt64(bitPattern: Int64(hasher.finalize()))
+    }
+
+    /// Cheap structural marker: every field that feeds `messageFingerprint`,
+    /// except string *contents* (only their UTF-8 lengths — O(1) for the
+    /// native strings JSON decoding produces). No byte scans, so recomputing
+    /// it for every sealed message on every delta is negligible. A same-length
+    /// rewrite of a sealed string slips past this marker until the next
+    /// structural change; see the `signature` docs for why that is safe.
+    static func marker(of message: MessageRecord) -> UInt64 {
+        var hasher = Hasher()
+        hasher.combine(message.info.id)
+        hasher.combine(message.info.role)
+        hasher.combine(message.info.createdDate?.timeIntervalSince1970)
+        hasher.combine(message.parts.count)
+        for part in message.parts {
+            hasher.combine(part.id)
+            hasher.combine(part.type)
+            hasher.combine(part.tool)
+            hasher.combine(part.text?.utf8.count)
+            hasher.combine(part.state?.status)
+            hasher.combine(part.state?.title?.utf8.count)
+            hasher.combine(part.state?.output?.utf8.count)
+            hasher.combine(part.state?.error?.utf8.count)
+            hasher.combine(jsonSizeHint(part.state?.input))
+            hasher.combine(part.mime?.utf8.count)
+            hasher.combine(part.filename?.utf8.count)
+            hasher.combine(part.url?.utf8.count)
+            hasher.combine(part.synthetic)
+            hasher.combine(part.ignored)
+            hasher.combine(part.state?.time?.start)
+            hasher.combine(part.state?.time?.end)
         }
         return UInt64(bitPattern: Int64(hasher.finalize()))
     }
@@ -229,6 +337,51 @@ final class TranscriptRowCache {
             hash = hash &* 1_097_951_011
         }
         return hash
+    }
+
+    /// Recursive FNV-1a over a `JSONValue`. Tool `input` is small in practice
+    /// and only scanned when the message's marker changed.
+    private static func jsonFingerprint(_ value: JSONValue) -> UInt64 {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        func mix(_ byte: UInt8) {
+            hash ^= UInt64(byte)
+            hash = hash &* 1_097_951_011
+        }
+        func mixText(_ text: String) {
+            for byte in text.utf8 { mix(byte) }
+            mix(0) // separator so "ab" and "a"+"b" hash differently
+        }
+        switch value {
+        case .string(let text): mixText(text)
+        case .number(let number): mixText(String(number.bitPattern))
+        case .bool(let flag): mix(flag ? 2 : 1)
+        case .null: mix(0)
+        case .array(let values):
+            for element in values { hash ^= jsonFingerprint(element) }
+        case .object(let values):
+            for (key, element) in values {
+                mixText(key)
+                hash ^= jsonFingerprint(element)
+            }
+        }
+        return hash
+    }
+
+    /// O(1) proxy for the marker: what kind of JSON it is, plus scalar sizes.
+    /// Container shapes are approximated by their top-level count — a sealed
+    /// input whose object changes shape but keeps the same top-level count
+    /// slips past the marker until the next structural change (accepted
+    /// boundary, same as same-length string rewrites).
+    private static func jsonSizeHint(_ value: JSONValue?) -> Int? {
+        guard let value else { return nil }
+        switch value {
+        case .string(let text): return text.utf8.count
+        case .number(let number): return Int(truncatingIfNeeded: number.bitPattern)
+        case .bool: return 1
+        case .null: return 0
+        case .array(let values): return values.count
+        case .object(let values): return values.count
+        }
     }
 
     // MARK: Folding

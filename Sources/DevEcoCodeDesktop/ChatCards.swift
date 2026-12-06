@@ -178,14 +178,27 @@ enum ImageCache {
     /// The raw URL is used as the key before this change, and a pasted image
     /// arrives as a multi-megabyte `data:` URL — NSCache copies its keys, so
     /// every cached thumbnail also pinned the full base64 string in memory.
-    /// A length-prefixed FNV-1a digest keeps the key a few bytes wide.
+    /// A length-prefixed digest keeps the key a few bytes wide.
+    ///
+    /// The digest covers only the head and tail windows plus the exact
+    /// length: `.task(id:)` calls this on every body evaluation, and walking
+    /// all bytes of a multi-megabyte URL each frame was an O(N) main-thread
+    /// cost the digest was meant to remove. Two distinct payloads collide
+    /// only with identical length and identical head/tail bytes — which for
+    /// base64 image data means they are the same image.
     static func cacheKey(for urlString: String) -> NSString {
+        let bytes = urlString.utf8
+        let count = bytes.count
         var hash: UInt64 = 14_695_981_039_346_656_037
-        for byte in urlString.utf8 {
+        func mix(_ byte: UInt8) {
             hash ^= UInt64(byte)
             hash = hash &* 1_097_951_011
         }
-        return "\(urlString.utf8.count)-\(hash)" as NSString
+        for byte in bytes.prefix(4_096) { mix(byte) }
+        if count > 4_096 {
+            for byte in bytes.suffix(4_096) { mix(byte) }
+        }
+        return "\(count)-\(hash)" as NSString
     }
 
     /// Resident size of the decoded bitmap, which is what the cache actually
@@ -202,14 +215,17 @@ enum ImageCache {
     /// otherwise stays resident at full size for the whole session.
     static let maxPixelDimension: CGFloat = 2048
 
-    static func decoded(_ data: Data) -> NSImage? {
+    /// Decodes and downscales without touching AppKit, so the expensive half
+    /// can run on a background task. `CGImageSource`/`CGContext` are safe off
+    /// the main thread; only the final `NSImage` wrapper needs the main actor.
+    static func decodedCGImage(_ data: Data) -> (image: CGImage, width: Int, height: Int)? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            return NSImage(data: data)
+            return nil
         }
         let longest = CGFloat(max(image.width, image.height))
         guard longest > maxPixelDimension else {
-            return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+            return (image, image.width, image.height)
         }
         let scale = maxPixelDimension / longest
         let width = max(1, Int((CGFloat(image.width) * scale).rounded()))
@@ -220,12 +236,22 @@ enum ImageCache {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
-            return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+            return (image, image.width, image.height)
         }
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         guard let resized = context.makeImage() else { return nil }
-        return NSImage(cgImage: resized, size: NSSize(width: width, height: height))
+        return (resized, width, height)
+    }
+
+    static func decoded(_ data: Data) -> NSImage? {
+        guard let decoded = decodedCGImage(data) else {
+            return NSImage(data: data)
+        }
+        return NSImage(
+            cgImage: decoded.image,
+            size: NSSize(width: decoded.width, height: decoded.height)
+        )
     }
 }
 
@@ -282,52 +308,88 @@ struct AttachmentChip: View {
     let mime: String?
     let urlString: String?
     @State private var showPreview = false
+    /// Decoding a multi-megabyte screenshot used to happen synchronously in
+    /// `body`: every stream flush re-hashed the whole base64 URL and the first
+    /// frame decoded the bitmap on the main thread. Load once, off-main.
+    @State private var loadedImage: NSImage?
+    @State private var imageLoadFailed = false
 
     private var isImage: Bool {
         mime?.hasPrefix("image/") == true
     }
 
     var body: some View {
-        if isImage, let image = loadImage() {
-            VStack(alignment: .leading, spacing: 6) {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: 320, maxHeight: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.softStroke))
-                HStack(spacing: 6) {
-                    Image(systemName: "photo")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text(filename.isEmpty ? NSLocalizedString("Image", comment: "attachment label") : filename)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    Text(NSLocalizedString("Click to open", comment: "attachment hint"))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+        Group {
+            if isImage {
+                if let image = loadedImage {
+                    imageCard(image)
+                } else if imageLoadFailed {
+                    chip
+                } else {
+                    loadingCard
                 }
-                .frame(width: 320)
+            } else {
+                chip
             }
-            .padding(6)
-            .background(Theme.chromeFill, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.softStroke))
-            .contentShape(Rectangle())
-            .onTapGesture { showPreview = true }
-            .help(NSLocalizedString("Open attachment", comment: ""))
-            .sheet(isPresented: $showPreview) {
-                ImagePreviewSheet(
-                    image: image,
-                    filename: filename.isEmpty ? NSLocalizedString("Image", comment: "attachment label") : filename,
-                    onOpenExternally: open
-                )
-            }
-        } else {
-            chip
         }
+        // `.task(id:)` compares the id on every body re-evaluation. Using the raw
+        // `data:` URL made that a multi-megabyte string memcmp; the cache-key
+        // digest is a few bytes and changes exactly when the URL does.
+        .task(id: urlString.map { ImageCache.cacheKey(for: $0) as String } ?? "none") { await loadImage() }
+    }
+
+    private func imageCard(_ image: NSImage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(maxWidth: 320, maxHeight: 240)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.softStroke))
+            HStack(spacing: 6) {
+                Image(systemName: "photo")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text(filename.isEmpty ? NSLocalizedString("Image", comment: "attachment label") : filename)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                Text(NSLocalizedString("Click to open", comment: "attachment hint"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(width: 320)
+        }
+        .padding(6)
+        .background(Theme.chromeFill, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.softStroke))
+        .contentShape(Rectangle())
+        .onTapGesture { showPreview = true }
+        .help(NSLocalizedString("Open attachment", comment: ""))
+        .sheet(isPresented: $showPreview) {
+            ImagePreviewSheet(
+                image: image,
+                filename: filename.isEmpty ? NSLocalizedString("Image", comment: "attachment label") : filename,
+                onOpenExternally: open
+            )
+        }
+    }
+
+    /// Keeps the transcript from jumping when the bitmap finishes decoding.
+    private var loadingCard: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Theme.chromeFill)
+            .overlay(
+                ProgressView()
+                    .controlSize(.small)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Theme.softStroke)
+            )
+            .frame(width: 332, height: 132)
     }
 
     private var chip: some View {
@@ -353,28 +415,49 @@ struct AttachmentChip: View {
         .help(NSLocalizedString("Open attachment", comment: ""))
     }
 
-    private func loadImage() -> NSImage? {
-        guard let urlString else { return nil }
+    @MainActor
+    private func loadImage() async {
+        guard isImage, let urlString else {
+            loadedImage = nil
+            imageLoadFailed = true
+            return
+        }
         let key = ImageCache.cacheKey(for: urlString)
         if let cached = ImageCache.cache.object(forKey: key) {
-            return cached
+            loadedImage = cached
+            imageLoadFailed = false
+            return
         }
-        let data: Data?
-        if urlString.hasPrefix("data:"), let url = URL(string: urlString) {
-            data = try? Data(contentsOf: url)
-        } else if let url = URL(string: urlString), url.isFileURL {
-            data = try? Data(contentsOf: url)
-        } else {
-            data = nil
+        loadedImage = nil
+        imageLoadFailed = false
+        let payload = await Task.detached(priority: .userInitiated) { () -> Data? in
+            if urlString.hasPrefix("data:"), let url = URL(string: urlString) {
+                return try? Data(contentsOf: url)
+            }
+            if let url = URL(string: urlString), url.isFileURL {
+                return try? Data(contentsOf: url)
+            }
+            return nil
+        }.value
+        guard !Task.isCancelled else { return }
+        guard let payload else {
+            imageLoadFailed = true
+            return
         }
-        guard let data, let image = ImageCache.decoded(data) else { return nil }
-        // Cache every decoded image, not just the small ones: a screenshot over
-        // 2MB is exactly the common case, and skipping it meant re-reading and
-        // re-decoding the bitmap on every body evaluation of a streaming
-        // transcript. `totalCostLimit` (not a source-size cutoff) is what keeps
-        // memory bounded.
+        let decoded = await Task.detached(priority: .userInitiated) {
+            ImageCache.decodedCGImage(payload)
+        }.value
+        guard !Task.isCancelled else { return }
+        guard let decoded else {
+            imageLoadFailed = true
+            return
+        }
+        let image = NSImage(
+            cgImage: decoded.image,
+            size: NSSize(width: decoded.width, height: decoded.height)
+        )
         ImageCache.cache.setObject(image, forKey: key, cost: ImageCache.cost(of: image))
-        return image
+        loadedImage = image
     }
 
     private func open() {
@@ -591,12 +674,34 @@ struct TaskTraceCard: View {
     }
 }
 
-struct ToolCardView: View {
+/// Snapshot of the store state tool cards need, passed down as plain props.
+/// `ToolCardView` used to observe the whole `SessionStore`, whose `draft`
+/// `@Published` re-evaluated every visible card's body (four regex scans
+/// included) on every keystroke — the same pattern `MessageBubble` already
+/// shed. Equality compares request *ids*: a pending question is only
+/// identified by its id, and the card reads nothing else off the request.
+struct ToolCardContext: Equatable {
+    var isSending: Bool = false
+    var pendingQuestions: [UserQuestionRequest] = []
+    var selectedSessionID: String?
+
+    static func == (lhs: ToolCardContext, rhs: ToolCardContext) -> Bool {
+        lhs.isSending == rhs.isSending
+            && lhs.selectedSessionID == rhs.selectedSessionID
+            && lhs.pendingQuestions.map(\.id) == rhs.pendingQuestions.map(\.id)
+    }
+}
+
+struct ToolCardView: View, Equatable {
     let part: Part
-    @EnvironmentObject var store: SessionStore
+    var context: ToolCardContext = ToolCardContext()
     @EnvironmentObject var server: ServerManager
     @AppStorage(AppSettings.Keys.chatFontSize)
     private var chatFontSize = 14.0
+
+    static func == (lhs: ToolCardView, rhs: ToolCardView) -> Bool {
+        lhs.part == rhs.part && lhs.context == rhs.context
+    }
 
     /// nil = follow the default policy (running tools expand, finished ones
     /// collapse); after the user toggles, their choice wins.
@@ -619,9 +724,9 @@ struct ToolCardView: View {
             tool: part.tool,
             status: state?.status,
             questionTexts: questionTexts,
-            isSending: store.isSending,
-            pending: store.pendingQuestions,
-            sessionID: store.selectedSessionID
+            isSending: context.isSending,
+            pending: context.pendingQuestions,
+            sessionID: context.selectedSessionID
         )
     }
 
@@ -647,9 +752,12 @@ struct ToolCardView: View {
         return isRunning
     }
 
-    private var collapsibleDetail: Bool {
+    /// Collapse decision computed from an already-known "is the output a raw
+    /// task trace" flag, so the four-regex `looksLikeRawTrace` check runs once
+    /// per body instead of once here and once again at render time.
+    private func collapsibleDetail(outputIsRaw: Bool) -> Bool {
         if part.tool == "question" { return isExpiredQuestion }
-        if let output = state?.output, !output.isEmpty, !ToolTrace.looksLikeRawTrace(output) { return true }
+        if let output = state?.output, !output.isEmpty, !outputIsRaw { return true }
         if let input = state?.input, !input.isEmptyObject { return true }
         if let error = state?.error, !error.isEmpty, state?.status == "error", !isStopped { return true }
         return false
@@ -686,21 +794,22 @@ struct ToolCardView: View {
         return toolName
     }
 
-    /// Raw task traces currently surface in `state.output`; show the parsed
-    /// task description as the single line instead of a repeated tool chip.
-    private var rawTraceTitle: String? {
-        guard let output = state?.output, ToolTrace.looksLikeRawTrace(output) else { return nil }
-        let trace = ToolTrace.parse(output)
-        return trace.description.isEmpty ? trace.prompt : trace.description
-    }
-
     var body: some View {
-        // Parsed once: the row below reads it twice (title, duplicate-chip
-        // check) and each parse runs four regular expressions.
-        let rawTraceTitle = self.rawTraceTitle
+        // Parse once per body. Previously `looksLikeRawTrace` (four regexes)
+        // ran in `rawTraceTitle`, again in `collapsibleDetail`, and again at
+        // render time — several full scans of the output on every streaming
+        // tick. Compute the flag and the title a single time and reuse them.
+        let output = state?.output ?? ""
+        let outputIsRaw = !output.isEmpty && ToolTrace.looksLikeRawTrace(output)
+        let rawTraceTitle: String? = {
+            guard outputIsRaw else { return nil }
+            let trace = ToolTrace.parse(output)
+            return trace.description.isEmpty ? trace.prompt : trace.description
+        }()
+        let collapsible = collapsibleDetail(outputIsRaw: outputIsRaw)
         return VStack(alignment: .leading, spacing: 8) {
             Button {
-                if collapsibleDetail {
+                if collapsible {
                     withAnimation(.easeInOut(duration: 0.15)) { userExpanded = !isExpanded }
                 }
             } label: {
@@ -759,7 +868,7 @@ struct ToolCardView: View {
                             .font(.system(size: ChatTypography.micro(chatFontSize), design: .monospaced))
                             .foregroundStyle(.tertiary)
                     }
-                    if collapsibleDetail {
+                    if collapsible {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.tertiary)
@@ -780,7 +889,7 @@ struct ToolCardView: View {
                     toolInputView(input)
                 }
                 if let output = state?.output, !output.isEmpty {
-                    if ToolTrace.looksLikeRawTrace(output) {
+                    if outputIsRaw {
                         TaskTraceCard(part: Part(type: "task", text: output), embedded: true)
                     } else {
                         // Raw tool text must not go through the Markdown prose

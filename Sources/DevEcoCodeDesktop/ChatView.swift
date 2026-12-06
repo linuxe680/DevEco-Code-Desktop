@@ -37,14 +37,8 @@ struct ChatView: View {
     @State private var transcriptScrollProgress: CGFloat = 0
 
     /// The most recent tool part still running, for the sticky activity bar.
-    private var runningTool: Part? {
-        for message in store.messages.reversed() {
-            if let part = message.parts.last(where: { $0.type == "tool" && $0.state?.status == "running" }) {
-                return part
-            }
-        }
-        return nil
-    }
+    /// (Kept as a standalone helper the activity bar subview calls; ChatView's
+    /// own body no longer scans the whole transcript every frame.)
 
     private var canSend: Bool {
         (!store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -703,9 +697,41 @@ struct ChatView: View {
             suppressInlineReasoning: row.thinking != nil,
             groupedTools: row.tools?.anchorID == row.message.id ? row.tools?.parts : nil,
             suppressInlineTools: row.tools != nil,
-            isLastMessage: row.message.id == store.messages.last?.id
+            isLastMessage: row.message.id == store.messages.last?.id,
+            // Passed as props (not read off the store/providers environment)
+            // so a draft keystroke or any other @Published change does not
+            // re-evaluate every bubble's body.
+            isSending: store.isSending,
+            resolvedModelName: resolvedModelName(for: row.message),
+            toolCardContext: ToolCardContext(
+                isSending: store.isSending,
+                pendingQuestions: store.pendingQuestions,
+                selectedSessionID: store.selectedSessionID
+            ),
+            onEdit: { Task { await store.editMessage(row.message) } },
+            onRevert: { Task { await store.revert(to: row.message) } },
+            onRegenerate: { Task { await store.regenerateLastResponse() } },
+            // Not @AppStorage inside the bubble: passing the value in lets it
+            // participate in `==`, so `.equatable()` below correctly re-renders
+            // on a font-size change while skipping rows whose inputs are equal
+            // (a keystroke then costs O(1) per unchanged bubble, not a body
+            // re-evaluation).
+            chatFontSize: AppSettings.chatFontSize
         )
+        .equatable()
         .id(row.message.id)
+    }
+
+    /// Resolve the footer's model display name for one message. Mirrors the old
+    /// in-bubble lookup (`providerID/modelID` → display name → pretty name,
+    /// falling back to the raw id) but is computed in the parent so the bubble
+    /// itself no longer observes `ProviderStore`.
+    private func resolvedModelName(for message: MessageRecord) -> String? {
+        guard let modelID = message.info.modelID else { return nil }
+        let identifier = [message.info.providerID, modelID].compactMap { $0 }.joined(separator: "/")
+        return providers.modelDisplayName(for: identifier, fuzzyModel: modelID)
+            .map(prettyModelName)
+            ?? modelID
     }
 
     /// Enter (next) / Shift+Enter (previous) cycle through the matches.
@@ -1238,19 +1264,12 @@ struct ChatView: View {
             }
 
             if store.isSending || store.retryInfo != nil {
-                // Periodic tick re-evaluates the stalled hint; the ActivityBar
-                // is the single generation indicator (composer keeps a mini one).
-                TimelineView(.periodic(from: .now, by: 5)) { _ in
-                    ActivityBar(
-                        tool: runningTool,
-                        todoProgress: store.todos.isEmpty ? nil : "\(store.todos.filter(\.isDone).count)/\(store.todos.count)",
-                        retryInfo: store.retryInfo,
-                        isThinking: runningTool == nil,
-                        stalled: store.isStreamStalled
-                    ) {
-                        store.abort()
-                    }
-                }
+                // Isolated in a subview so the full-transcript scan for the
+                // running tool happens on the activity bar's own schedule
+                // (store.messages changes / the 5s tick), not on every
+                // ChatView.body evaluation (which also fires each streamTick
+                // and each keystroke via store's @Published changes).
+                ActivityStatusBar()
             }
 
             ScrollViewReader { proxy in
@@ -1569,7 +1588,7 @@ struct ChatView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(store.attachments) { attachment in
-                                    if let thumb = attachment.thumbnail, let image = NSImage(data: thumb) {
+                                    if let image = attachment.thumbnailImage {
                                         ZStack(alignment: .topTrailing) {
                                             Image(nsImage: image)
                                                 .resizable()

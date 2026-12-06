@@ -1,9 +1,7 @@
 import SwiftUI
 import AppKit
 
-struct MessageBubble: View {
-    @EnvironmentObject var store: SessionStore
-    @EnvironmentObject var providers: ProviderStore
+struct MessageBubble: View, Equatable {
     let message: MessageRecord
     /// 由父视图显式传入：仅正在流式输出的最后一条为 true。
     /// 避免每个气泡都读 store.isSending/messages.last 导致全量重算。
@@ -15,8 +13,50 @@ struct MessageBubble: View {
     var suppressInlineTools: Bool = false
     var isLastMessage: Bool = false
 
-    @AppStorage(AppSettings.Keys.chatFontSize)
-    private var chatFontSize = 14.0
+    /// These were previously read straight off `@EnvironmentObject store` /
+    /// `providers` inside the bubble body. That observed EVERY `@Published`
+    /// change on those objects — including `store.draft` on each keystroke — so
+    /// typing re-evaluated every visible bubble's body. Passing them in as
+    /// plain props (the same way `isStreaming` already was) keeps a bubble's
+    /// body dependent only on its own message and these scalars. Rollback /
+    /// regenerate actions go up as closures instead of reaching into the store.
+    var isSending: Bool = false
+    /// Pre-resolved display name for the message's model (footer metadata).
+    var resolvedModelName: String? = nil
+    /// Store state the tool cards need, pre-resolved by the parent so cards
+    /// do not observe `SessionStore` (see `ToolCardContext`).
+    var toolCardContext: ToolCardContext = ToolCardContext()
+    var onEdit: (() -> Void)? = nil
+    var onRevert: (() -> Void)? = nil
+    var onRegenerate: (() -> Void)? = nil
+
+    /// Value equality for the bubble. SwiftUI uses this to skip re-rendering a
+    /// row whose inputs did not change when the parent body re-evaluates (e.g.
+    /// on every keystroke, since ChatView observes `store`). The action
+    /// closures are deliberately excluded: they are re-created each parent body
+    /// but never affect what the row draws. `@AppStorage` fontSize still drives
+    /// its own invalidation independently of this comparison.
+    static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
+        lhs.message == rhs.message
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.searchQuery == rhs.searchQuery
+            && lhs.aggregatedThinking == rhs.aggregatedThinking
+            && lhs.suppressInlineReasoning == rhs.suppressInlineReasoning
+            && lhs.groupedTools == rhs.groupedTools
+            && lhs.suppressInlineTools == rhs.suppressInlineTools
+            && lhs.isLastMessage == rhs.isLastMessage
+            && lhs.isSending == rhs.isSending
+            && lhs.resolvedModelName == rhs.resolvedModelName
+            && lhs.toolCardContext == rhs.toolCardContext
+            // fontSize is a stored prop (passed by the parent) so a change to
+            // it is visible here and re-renders under `.equatable()`.
+            && lhs.chatFontSize == rhs.chatFontSize
+    }
+
+    /// Chat body font size, passed by the parent from `AppSettings.chatFontSize`
+    /// so it participates in value equality (a `@AppStorage` dynamic property
+    /// would be invisible to `==` and skipped under `.equatable()`).
+    var chatFontSize: Double = 14.0
 
     @State private var hovered = false
     @State private var actionBarHovered = false
@@ -184,10 +224,7 @@ struct MessageBubble: View {
         var pieces: [String] = []
 
         if let modelID = info.modelID {
-            let identifier = [info.providerID, info.modelID].compactMap { $0 }.joined(separator: "/")
-            let modelName = providers.modelDisplayName(for: identifier, fuzzyModel: modelID)
-                .map(prettyModelName)
-                ?? modelID
+            let modelName = resolvedModelName ?? modelID
             pieces.append(modelName)
         }
 
@@ -222,40 +259,45 @@ struct MessageBubble: View {
     }
 
     var body: some View {
-        Group {
-            if hasRenderableContent {
+        // Evaluate the (part-walking) renderability check once per body instead
+        // of in `body`, `assistantMessage`, and the hover-row condition — each
+        // call re-runs `shouldRender`, which scans every part through
+        // `visiblePartText`. Passing it down keeps it to a single scan.
+        let renderable = hasRenderableContent
+        return Group {
+            if renderable {
                 if isUser {
                     userMessage
                 } else {
-                    assistantMessage
+                    assistantMessage(renderable: renderable)
                 }
             }
         }
         .contextMenu {
             if isUser {
                 Button(NSLocalizedString("Edit & resend…", comment: "")) {
-                    Task { await store.editMessage(message) }
+                    onEdit?()
                 }
                 // `isStreamingThis` is false for user messages by construction
                 // (typewriting only applies to the trailing assistant turn), so
                 // it never disabled anything here. Both rollback actions race
                 // the in-flight turn and must key off the session state.
-                .disabled(store.isSending)
+                .disabled(isSending)
                 Button(NSLocalizedString("Revert to here…", comment: "")) {
-                    Task { await store.revert(to: message) }
+                    onRevert?()
                 }
-                .disabled(store.isSending)
+                .disabled(isSending)
             } else {
                 if isLastMessage {
                     Button(NSLocalizedString("Regenerate", comment: "")) {
-                        Task { await store.regenerateLastResponse() }
+                        onRegenerate?()
                     }
-                    .disabled(store.isSending)
+                    .disabled(isSending)
                 }
                 Button(NSLocalizedString("Revert to here…", comment: "")) {
-                    Task { await store.revert(to: message) }
+                    onRevert?()
                 }
-                .disabled(store.isSending)
+                .disabled(isSending)
             }
         }
         .onChange(of: isStreamingThis) { streaming in
@@ -303,7 +345,8 @@ struct MessageBubble: View {
                     part: part,
                     useMarkdown: false,
                     isStreaming: isStreamingThis,
-                    searchQuery: searchQuery
+                    searchQuery: searchQuery,
+                    context: toolCardContext
                 )
             }
         }
@@ -318,14 +361,14 @@ struct MessageBubble: View {
         )
     }
 
-    private var assistantMessage: some View {
+    private func assistantMessage(renderable: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             VStack(alignment: .leading, spacing: 8) {
                 if let aggregatedThinking, !aggregatedThinking.isEmpty {
                     ThinkingPanel(text: aggregatedThinking)
                 }
                 if let groupedTools, !groupedTools.isEmpty {
-                    ToolRunPanel(parts: groupedTools)
+                    ToolRunPanel(parts: groupedTools, context: toolCardContext)
                 }
                 ForEach(message.parts.filter {
                     !(suppressInlineReasoning && $0.type == "reasoning")
@@ -338,11 +381,12 @@ struct MessageBubble: View {
                         part: part,
                         useMarkdown: true,
                         isStreaming: isStreamingThis,
-                        searchQuery: searchQuery
+                        searchQuery: searchQuery,
+                        context: toolCardContext
                     )
                 }
 
-                if hasRenderableContent {
+                if renderable {
                     HStack(spacing: 6) {
                         if let time = message.info.createdDate {
                             Text(messageTimeLabel(time))
@@ -372,7 +416,7 @@ struct MessageBubble: View {
             .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
             .padding(.vertical, 3)
 
-            if isUser || hasRenderableContent {
+            if isUser || renderable {
                 hoverActionRow
             }
         }
@@ -481,19 +525,19 @@ struct MessageBubble: View {
             }
             if message.info.role == "user" {
                 actionButton("pencil", help: NSLocalizedString("Edit & resend…", comment: "")) {
-                    Task { await store.editMessage(message) }
+                    onEdit?()
                 }
-                .disabled(store.isSending)
+                .disabled(isSending)
             } else if isLastMessage {
                 actionButton("arrow.clockwise", help: NSLocalizedString("Regenerate", comment: "")) {
-                    Task { await store.regenerateLastResponse() }
+                    onRegenerate?()
                 }
-                .disabled(store.isSending)
+                .disabled(isSending)
             }
             actionButton("clock.arrow.circlepath", help: NSLocalizedString("Revert to here…", comment: "")) {
-                Task { await store.revert(to: message) }
+                onRevert?()
             }
-            .disabled(store.isSending)
+            .disabled(isSending)
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 3)
@@ -644,7 +688,14 @@ private struct StreamingTextView: View {
                 // crossed a newline (the "text jumps" the user reported).
                 // The full Markdown renderer takes over once the run ends.
                 if isLive {
-                    linkText(plainContent, searchQuery: searchQuery)
+                    // Live frames re-enter this body every ~24ms with a longer
+                    // and longer `plainContent`. Running `NSDataDetector` over
+                    // the whole accumulated text each tick is O(n²) and was the
+                    // main cause of long-reply stutter. Link detection is pure
+                    // presentation, so defer it to the final Markdown pass and
+                    // render live text as a cheap `Text` (search highlight only
+                    // when ⌘F is active). Links appear the moment the run ends.
+                    livePlainText(plainContent)
                 } else {
                     MarkdownContentView(content: shown, searchQuery: searchQuery)
                 }
@@ -664,6 +715,28 @@ private struct StreamingTextView: View {
         .onChange(of: target) { newTarget in reveal.update(target: newTarget, isStreaming: revealIsStreaming) }
         .onChange(of: revealIsStreaming) { newValue in reveal.update(target: target, isStreaming: newValue) }
     }
+
+    /// Live-render a streaming reply without link detection. During ⌘F we still
+    /// highlight the query (a single pass, no `NSDataDetector`); otherwise it is
+    /// a plain `Text`, which is what the typewriter needs each tick.
+    @ViewBuilder
+    private func livePlainText(_ text: String) -> some View {
+        if !searchQuery.isEmpty,
+           let attributed = highlightedAttributedString(text, query: searchQuery) {
+            Text(attributed)
+                .font(.system(size: ChatTypography.body(chatFontSize)))
+                .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 44, alignment: .topLeading)
+        } else {
+            Text(text)
+                .font(.system(size: ChatTypography.body(chatFontSize)))
+                .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }
 
 /// One timer per streaming bubble, on the main run loop, publishing at most
@@ -679,6 +752,12 @@ final class StreamingReveal: ObservableObject {
     private var characters: [Character] = []
     private var displayedCount = 0
     private var lastTick = Date.distantPast
+    /// The last target the array was synced with. Streaming appends, so the
+    /// next target almost always has this as a (byte-verified) prefix — the
+    /// fast path then appends only the new tail instead of re-segmenting the
+    /// whole answer every delta (which made long replies O(n²) on the main
+    /// thread).
+    private var lastTarget: String?
     /// At most one queued tick. Without this, a burst of `update` calls could
     /// start several independent asyncAfter chains that all mutate `text`.
     private var tickScheduled = false
@@ -698,23 +777,31 @@ final class StreamingReveal: ObservableObject {
                 lastTick = Date()
             }
         }
-        let oldCount = characters.count
-        if newTarget.count > oldCount,
-           oldCount > 0,
-           newTarget.prefix(oldCount).elementsEqual(characters) {
-            characters.append(contentsOf: newTarget.dropFirst(oldCount))
-        } else if newTarget.count < oldCount {
-            // A reverted tail clamps in place. Rebuilding on a shrink is rare;
-            // it must not replay the whole answer from the seed glyphs.
-            characters = Array(newTarget)
-            displayedCount = characters.count
-            text = newTarget
-        } else if !newTarget.elementsEqual(characters) {
-            let common = zip(text, newTarget).prefix { $0 == $1 }.count
-            characters = Array(newTarget)
-            displayedCount = min(common, characters.count)
-            text = String(characters.prefix(displayedCount))
+        if let last = lastTarget, newTarget.hasPrefix(last) {
+            // Fast path (every streaming delta): `hasPrefix` compares UTF-8
+            // bytes, and the invariant `characters == Array(last)` means the
+            // suffix slice starts on a grapheme boundary. No re-segmentation
+            // of the already-revealed text.
+            if newTarget.endIndex != last.endIndex {
+                characters.append(contentsOf: newTarget[last.endIndex...])
+            }
+        } else {
+            // Rare path: shrink or rewrite — O(n) grapheme work is fine here.
+            let oldCount = characters.count
+            if newTarget.count < oldCount {
+                // A reverted tail clamps in place. Rebuilding on a shrink is rare;
+                // it must not replay the whole answer from the seed glyphs.
+                characters = Array(newTarget)
+                displayedCount = characters.count
+                text = newTarget
+            } else if !newTarget.elementsEqual(characters) {
+                let common = zip(text, newTarget).prefix { $0 == $1 }.count
+                characters = Array(newTarget)
+                displayedCount = min(common, characters.count)
+                text = String(characters.prefix(displayedCount))
+            }
         }
+        lastTarget = newTarget
         guard activated else { return }
         if newStreaming && displayedCount == 0 && !characters.isEmpty {
             advance(min(6, characters.count))
@@ -729,10 +816,10 @@ final class StreamingReveal: ObservableObject {
 
     private func ensureTicking() {
         guard displayedCount < characters.count else {
-            // Caught up with the transcript. Never rewind: a partial reveal
-            // that shrinks while the server is still appending makes the tail
-            // flicker (and can strand a lone caret glyph on its own line).
-            text = String(characters)
+            // Caught up with the transcript. `text` is only ever written by
+            // `advance` and the rebuild branches above, and caught-up implies
+            // nothing was appended in this update — so it already matches and
+            // the old full `String(characters)` rebuild was pure waste.
             return
         }
         let now = Date()
@@ -777,6 +864,8 @@ private struct PartView: View {
     var isStreaming: Bool = false
     /// When set (⌘F search active), plain-text parts highlight the matches.
     var searchQuery: String = ""
+    /// Store state for tool cards, pre-resolved by the parent.
+    var context: ToolCardContext = ToolCardContext()
 
     @AppStorage(AppSettings.Keys.chatFontSize)
     private var chatFontSize = 14.0
@@ -799,7 +888,7 @@ private struct PartView: View {
         case "reasoning":
             ThinkingPanel(text: part.text ?? "")
         case "tool":
-            ToolCardView(part: part)
+            ToolCardView(part: part, context: context)
         case "step", "subtask", "task":
             TaskTraceCard(part: part)
         case "file":
@@ -860,6 +949,7 @@ private struct ThinkingPanel: View {
 
 private struct ToolRunPanel: View {
     let parts: [Part]
+    var context: ToolCardContext = ToolCardContext()
 
     @AppStorage(AppSettings.Keys.chatFontSize)
     private var chatFontSize = 14.0
@@ -907,7 +997,7 @@ private struct ToolRunPanel: View {
             if expanded {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(parts) { part in
-                        ToolCardView(part: part)
+                        ToolCardView(part: part, context: context)
                     }
                 }
             }

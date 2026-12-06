@@ -16,6 +16,9 @@ enum CodeHighlighter {
     /// A single snapshot larger than this is cheaper to re-highlight than to
     /// retain (it would evict a dozen small blocks on its own).
     private static let maxCacheableCodeBytes = 16 * 1024
+    /// Absolute ceiling for coloring at all. Above this, regexing on the main
+    /// thread is not worth it; the block renders as plain text.
+    private static let maxHighlightBytes = 256 * 1024
 
     private static let cache: NSCache<NSString, CachedAttributedString> = {
         let cache = NSCache<NSString, CachedAttributedString>()
@@ -45,6 +48,13 @@ enum CodeHighlighter {
     }
 
     static func highlight(_ code: String, language: String) -> AttributedString {
+        // Hard ceiling: a pathological block (minified bundle, giant log pasted
+        // as "code") would run the regex over the whole string on the main
+        // thread for every redraw. Past this size, skip coloring entirely —
+        // the plain text is still readable and copying/selecting still works.
+        if code.utf8.count > Self.maxHighlightBytes {
+            return AttributedString(code)
+        }
         // A key built from the full source retained a second copy of every
         // code block in NSCache. Keep the key short and verify the source.
         let cacheKey = "\(language)|\(code.count)|\(code.hashValue)" as NSString
@@ -78,7 +88,12 @@ enum CodeHighlighter {
             add(#"'(?:[^'\\\n]|\\.)*'"#, stringColor)
         }
         add(#"`(?:[^`\\]|\\.)*`"#, stringColor)
-        add("\\b(?:" + keywords(for: lang) + ")\\b", keywordColor)
+        // Anchor on the identifier boundary directly instead of relying on `\b`:
+        // in identifier-dense blocks (minified JS) `\b` forces the engine to
+        // retry the whole keyword alternation at many positions. An explicit
+        // non-word lookaround is cheaper and equally correct (also excludes `$`
+        // so `$var` is not split).
+        add("(?<![\\w$])(?:" + keywords(for: lang) + ")(?![\\w$])", keywordColor)
         add(#"\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b"#, numberColor)
 
         guard !pattern.isEmpty else { return AttributedString(code) }
@@ -118,12 +133,16 @@ enum CodeHighlighter {
         if cursor < code.endIndex {
             attributed += AttributedString(code[cursor..<code.endIndex])
         }
-        let cost = max(1, code.utf8.count)
-        if cost <= Self.maxCacheableCodeBytes {
+        // Gate on the *source* size (what this limit was tuned against), but
+        // charge the cache a multiple of it: a highlighted AttributedString
+        // retains several times its UTF-8 size, so charging the raw byte count
+        // let the 16MB limit hold far more resident memory than intended.
+        let sourceCost = max(1, code.utf8.count)
+        if sourceCost <= Self.maxCacheableCodeBytes {
             cache.setObject(
                 CachedAttributedString(attributed, source: code),
                 forKey: cacheKey,
-                cost: cost
+                cost: sourceCost * 3
             )
         }
         return attributed

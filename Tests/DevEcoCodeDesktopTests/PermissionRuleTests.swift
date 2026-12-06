@@ -120,4 +120,21 @@ final class PermissionRuleTests: XCTestCase {
             .ask
         )
     }
+
+    /// A server saved-allow refresh must not leave the same key in BOTH the
+    /// allow and deny lists. The user's newer deny has to win.
+    func testServerSavedRulesDropConflictingDenyKeys() {
+        let store = SessionStore()
+        store.recordPermissionDecisionForTesting(tool: "bash", patterns: ["ls"], allow: false)
+        XCTAssertTrue(AppSettings.deniedPermissionRules.contains("bash|ls"))
+
+        // Server reports the same key as an "always allow" (stale on server).
+        AppSettings.applyServerSavedRules(["bash|ls"])
+
+        XCTAssertFalse(
+            AppSettings.deniedPermissionRules.contains("bash|ls"),
+            "a key must not live in both allow and deny lists"
+        )
+        XCTAssertTrue(AppSettings.savedPermissionRules.contains("bash|ls"))
+    }
 }

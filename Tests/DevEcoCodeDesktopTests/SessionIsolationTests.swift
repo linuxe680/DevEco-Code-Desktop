@@ -978,6 +978,64 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertEqual(store.sessionStatuses["s_bg"], "idle")
     }
 
+    /// The reconnect/stall self-heal must not treat the previous turn's
+    /// finished reply as the current run's completion. That happened when the
+    /// fetched snapshot still ended on the old assistant message because the
+    /// new turn had not been persisted yet — it cleared the busy indicator,
+    /// drained the queue into a still-busy server and skipped the completion
+    /// notification.
+    func testFallbackSelfHealIgnoresPreviousTurnsCompletion() {
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.markActiveForTesting("s1")
+        let startedAt = Date()
+        store.setRunStartedAtForTesting(startedAt, for: "s1")
+        store.messages = [
+            MessageRecord(
+                info: MessageInfo(
+                    id: "m_u1",
+                    role: "user",
+                    time: MessageTime(created: 1_000, completed: nil)
+                ),
+                parts: [Part(id: "p_u1", type: "text", text: "first prompt")]
+            ),
+            MessageRecord(
+                info: MessageInfo(
+                    id: "m_a1",
+                    role: "assistant",
+                    time: MessageTime(created: 2_000, completed: 3_000)
+                ),
+                parts: [Part(id: "p_a1", type: "text", text: "first answer")]
+            )
+        ]
+
+        store.reconcileCompletedRunForTesting("s1")
+
+        XCTAssertTrue(
+            store.isSending,
+            "the previous turn's completed reply must not finish the new run"
+        )
+
+        let created = startedAt.addingTimeInterval(1).timeIntervalSince1970 * 1000
+        store.messages.append(
+            MessageRecord(
+                info: MessageInfo(
+                    id: "m_a2",
+                    role: "assistant",
+                    time: MessageTime(created: created, completed: created + 500)
+                ),
+                parts: [Part(id: "p_a2", type: "text", text: "second answer")]
+            )
+        )
+
+        store.reconcileCompletedRunForTesting("s1")
+
+        XCTAssertFalse(
+            store.isSending,
+            "a reply created after this run started may finish it"
+        )
+    }
+
     // MARK: - Abort/Send now ordering
 
     /// session.error(aborted) and session.idle may arrive before the abort
@@ -1075,6 +1133,69 @@ final class SessionIsolationTests: XCTestCase {
             #"{"type":"message.part.updated","properties":{"sessionID":"s1","messageID":"m2","part":{"id":"p1","messageID":"m2","type":"text","text":"other"}}}"#
         ))
         XCTAssertEqual(store.pendingDeltaBytesForTesting(partID: "p1", messageID: "m1"), 4)
+    }
+
+    // MARK: - Per-session state leaks
+
+    /// `abortGenerationBySession` is only ever incremented. A deleted session
+    /// must not leave its key behind, or the dictionary grows by one entry per
+    /// session for the life of the process.
+    func testAbortGenerationClearedOnDelete() {
+        let store = SessionStore()
+        store.sessions = [Session(id: "s_del", title: "del", directory: nil, time: nil, revert: nil)]
+        store.select("s_del")
+        store.markActiveForTesting("s_del", aborting: true)
+        // finishRun bumps the abort generation once; the key now exists.
+        store.finishRunForTesting("s_del")
+        XCTAssertTrue(store.isAbortGenerationTrackedForTesting("s_del"))
+
+        store.markSessionDeletedForTesting("s_del")
+
+        XCTAssertFalse(
+            store.isAbortGenerationTrackedForTesting("s_del"),
+            "deleting a session must drop its abort generation entry"
+        )
+    }
+
+    /// A session that vanishes from the server list (removed elsewhere, or a
+    /// restored data directory) must likewise leave no abort generation key.
+    func testAbortGenerationClearedOnVanish() {
+        let store = SessionStore()
+        store.sessions = [Session(id: "s_gone", title: "gone", directory: nil, time: nil, revert: nil)]
+        store.select("s_gone")
+        store.finishRunForTesting("s_gone")
+        XCTAssertTrue(store.isAbortGenerationTrackedForTesting("s_gone"))
+
+        store.forgetVanishedSessionForTesting("s_gone")
+
+        XCTAssertFalse(store.isAbortGenerationTrackedForTesting("s_gone"))
+    }
+
+    /// After a server restart the same session ids can come back; the stale
+    /// wall-clock run start must not survive the wipe, or the fallback self-heal
+    /// either never fires or accepts the previous turn as this run's completion.
+    func testClearStaleServerStateDropsRunStartMarkers() {
+        let store = SessionStore()
+        // The session must exist: finishRun now refuses to resurrect the
+        // abort-generation key for a session that is not in the local list
+        // (that would recreate a key cleanup already removed).
+        store.sessions = [Session(id: "s_stale", title: "stale", directory: nil, time: nil, revert: nil)]
+        store.finishRunForTesting("s_stale") // seeds the abort generation key
+        // Seed the run start AFTER finishRun, which clears it.
+        store.setRunStartedAtForTesting(Date(), for: "s_stale")
+        XCTAssertTrue(store.isRunStartedTrackedForTesting("s_stale"))
+        XCTAssertTrue(store.isAbortGenerationTrackedForTesting("s_stale"))
+
+        store.clearStaleServerStateForTesting()
+
+        XCTAssertFalse(
+            store.isRunStartedTrackedForTesting("s_stale"),
+            "a server restart reuses ids; a stale run start would misjudge completion"
+        )
+        XCTAssertFalse(
+            store.isAbortGenerationTrackedForTesting("s_stale"),
+            "stale per-server abort counters must be dropped with the rest"
+        )
     }
 
 }

@@ -1,9 +1,14 @@
 import Foundation
 
-/// Splits a partially streamed assistant reply into a Markdown-safe prefix
-/// and a plain-text tail. The prefix is rendered by the full rich renderer;
-/// the tail is rendered as live text so an unfinished fence/link/bold marker
-/// cannot repaint the whole bubble on every delta.
+/// Prefix/tail splitting for a partially streamed reply, kept as pure,
+/// unit-tested logic.
+///
+/// NOTE (2026-12): the live bubble no longer uses this split. Streaming now
+/// renders the whole in-progress reply as one plain-text block (`isLive` in
+/// `StreamingTextView`) and hands off to the full Markdown renderer once the
+/// run ends — see `MessageBubbleView`. `split` / `liveTailText` / `displaySplit`
+/// therefore have no production caller today; they remain for reference and
+/// their tests. `shouldTypewrite` is still used (it decides which row types).
 enum StreamRenderText {
     struct Split {
         let stablePrefix: String

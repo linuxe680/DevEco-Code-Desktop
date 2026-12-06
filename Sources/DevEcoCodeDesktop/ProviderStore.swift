@@ -184,7 +184,7 @@ final class ProviderStore: ObservableObject {
             // 服务端是"Always allow"规则的唯一真相：用服务端列表覆盖客户端缓存，
             // 避免用户在设置页撤销后客户端仍按旧规则自动放行。
             if let rules = Self.permissionRules(from: savedPermissions) {
-                AppSettings.savedPermissionRules = rules
+                AppSettings.applyServerSavedRules(rules)
                 NotificationCenter.default.post(name: .savedPermissionsDidChange, object: nil)
             }
         } catch {
@@ -233,6 +233,19 @@ final class ProviderStore: ObservableObject {
 
     func connect(baseURL: URL) {
         if let api, api.baseURL == baseURL, loadTask != nil { return }
+        // Switching servers must not serve the old server's state while the
+        // new `load()` is in flight: generation guards only stop stale
+        // *responses* from publishing, not state that is already published.
+        // Mirror `disconnect()`'s wipe, but keep the fresh client.
+        if let current = api, current.baseURL != baseURL {
+            providers = []
+            catalog = []
+            rawConfig = [:]
+            serverModels = []
+            defaultModel = ""
+            errorMessage = nil
+            rebuildModelLookup()
+        }
         api = APIClient(baseURL: baseURL)
         connectionGeneration &+= 1
         loadGeneration &+= 1

@@ -11,6 +11,18 @@ struct PendingAttachment: Identifiable {
     let url: String
     /// Small preview bytes for pasted images (chip thumbnails).
     let thumbnail: Data?
+    /// Decoded once at construction. Rendering the composer thumbnail strip
+    /// used to run `NSImage(data:)` inside `body`, i.e. a synchronous image
+    /// decode on the main thread on every streaming frame and every keystroke.
+    let thumbnailImage: NSImage?
+
+    init(mime: String, filename: String?, url: String, thumbnail: Data?) {
+        self.mime = mime
+        self.filename = filename
+        self.url = url
+        self.thumbnail = thumbnail
+        self.thumbnailImage = thumbnail.flatMap { NSImage(data: $0) }
+    }
 }
 
 /// Everything needed to send one prompt, captured at submission time.
@@ -270,9 +282,22 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// Test-only: pin when the current run started so the fallback
+    /// reconciliation can be driven without a real network send.
+    func setRunStartedAtForTesting(_ date: Date, for sessionID: String) {
+        runStartedAtBySession[sessionID] = date
+    }
+
     /// Test-only: seed run state without starting a real server request.
     func markActiveForTesting(_ sessionID: String, aborting: Bool = false) {
         activeSessionIDs.insert(sessionID)
+        // Tests seed a transcript whose completion marker stands for the run
+        // they just marked active. `.distantPast` keeps the "any completed
+        // tail finishes this run" behavior for them; a real send overwrites
+        // this with its own wall-clock start below.
+        if runStartedAtBySession[sessionID] == nil {
+            runStartedAtBySession[sessionID] = .distantPast
+        }
         if aborting {
             abortingSessionIDs.insert(sessionID)
         } else {
@@ -686,6 +711,11 @@ final class SessionStore: ObservableObject {
     /// A Stop request must invalidate every already-scheduled retry even if
     /// `finishRun` clears the abort flag before the timer wakes up.
     private var abortGenerationBySession: [String: Int] = [:]
+    /// Wall-clock start of the current run, per session. The fallback poll
+    /// uses it to tell this run's `time.completed` marker from an older
+    /// assistant message that still sits at the transcript tail while the new
+    /// reply has not been persisted yet (common right after a reconnect).
+    private var runStartedAtBySession: [String: Date] = [:]
     /// An abort POST is still in flight. `session.error(aborted)` must not
     /// clear the abort flag here, or a `session.idle` arriving first would
     /// flush the queue and send the next prompt before the server is idle.
@@ -748,12 +778,37 @@ final class SessionStore: ObservableObject {
         abortGenerationBySession[sessionID] ?? 0
     }
 
+    /// Test-only: whether `abortGenerationBySession` still holds an entry for
+    /// this session. Guards the leak fix: a deleted/vanished session must
+    /// leave no key behind.
+    func isAbortGenerationTrackedForTesting(_ sessionID: String) -> Bool {
+        abortGenerationBySession[sessionID] != nil
+    }
+
+    /// Test-only: whether `runStartedAtBySession` still holds an entry.
+    func isRunStartedTrackedForTesting(_ sessionID: String) -> Bool {
+        runStartedAtBySession[sessionID] != nil
+    }
+
+    /// Test-only: drive the per-server stale-state wipe without a live socket.
+    func clearStaleServerStateForTesting() {
+        clearStaleServerState()
+    }
+
     func finishRunForTesting(_ sessionID: String) {
         finishRun(sessionID)
     }
 
     func markSessionDeletedForTesting(_ sessionID: String) {
         applyDeletion(of: sessionID)
+    }
+
+    func setRetryBadgeForTesting(_ sessionID: String) {
+        retryInfoBySession[sessionID] = "retry"
+    }
+
+    func isRetryBadgeTrackedForTesting(_ sessionID: String) -> Bool {
+        retryInfoBySession[sessionID] != nil
     }
 
     func isSessionDeletedForTesting(_ sessionID: String) -> Bool {
@@ -995,10 +1050,19 @@ final class SessionStore: ObservableObject {
         // Still-generating sessions lose their run marker when the stale
         // state is cleared. Re-arm it from the last known status so a later
         // idle event still marks unread and refreshes the cached transcript.
-        activeSessionIDs.formUnion(Self.restorableActiveSessionIDs(
+        let rearmed = Self.restorableActiveSessionIDs(
             statuses: sessionStatuses,
             sessions: sessions
-        ))
+        )
+        activeSessionIDs.formUnion(rearmed)
+        // Their true wall-clock start is unknown after a reconnect (the new
+        // server may have restored mid-run), so seed `.distantPast`: any
+        // completed tail may finish the run. Without this, the cleared marker
+        // makes `completionBelongsToCurrentRun` return false and the fallback
+        // self-heal never fires — the session stays "generating" forever.
+        for id in rearmed where runStartedAtBySession[id] == nil {
+            runStartedAtBySession[id] = .distantPast
+        }
         messageLoadTasks.values.forEach { $0.cancel() }
         messageLoadTasks = [:]
         clearPendingDeltas()
@@ -1040,7 +1104,9 @@ final class SessionStore: ObservableObject {
                 return resource.isEmpty ? "\(action)|" : "\(action)|\(resource)"
             }
             savedPermissionRules = rules
-            AppSettings.savedPermissionRules = rules
+            AppSettings.applyServerSavedRules(rules)
+            // Mirror the dedupe locally so the published deny list matches.
+            deniedPermissionRules = AppSettings.deniedPermissionRules
         } catch {
             // 服务端不可用时保留上次缓存，不阻塞连接。
         }
@@ -1062,9 +1128,21 @@ final class SessionStore: ObservableObject {
         autoRetryCountBySession = [:]
         autoRetryTasksBySession.values.forEach { $0.cancel() }
         autoRetryTasksBySession = [:]
+        // `runStartedAtBySession` marks the wall-clock start of a run on a
+        // specific server process. A server restart reuses the same session
+        // ids, so a stale start time would make `completionBelongsToCurrentRun`
+        // reject the new run's reply (fallback self-heal never fires) or accept
+        // the previous turn's finished reply as this run's completion.
+        runStartedAtBySession.removeAll()
+        abortGenerationBySession.removeAll()
         dismissedQuestionIDs.removeAll()
         dismissedPermissionIDs.removeAll()
         inlineErrorsBySession = [:]
+        // Retry badges belong to a specific server process: a stale
+        // "Network error — retrying…" would otherwise survive a manual
+        // stream retry forever (the cancelled auto-retry tasks were the
+        // only code path that removed them).
+        retryInfoBySession = [:]
     }
 
     /// `clearStaleServerState()` also drops tombstones, so a deleted session's
@@ -1116,6 +1194,7 @@ final class SessionStore: ObservableObject {
         deltaFlushTask = nil
         lastStreamActivity = Date()
         lastStreamActivityBySession.removeAll()
+        runStartedAtBySession.removeAll()
         draft = ""
         attachments = []
         queuedPrompts = []
@@ -1630,7 +1709,15 @@ final class SessionStore: ObservableObject {
             guard generation == connectionGeneration,
                   api === self.api,
                   directory == currentDirectory else { return false }
-            guard response.applied else { return false }
+            guard response.applied else {
+                // A rejected patch used to return false with no message, so
+                // the Apply button looked like it did nothing. Say why.
+                errorMessage = NSLocalizedString(
+                    "The server did not apply this patch. Check for conflicting local changes and try again.",
+                    comment: "VCS apply rejected"
+                )
+                return false
+            }
             await loadVCS()
             await loadDiff()
             return true
@@ -2044,6 +2131,10 @@ final class SessionStore: ObservableObject {
         guard id == selectedSessionID else {
             // 后台快照：只缓存，绝不触碰当前 UI 状态。
             cacheMessages(fetched, for: id)
+            // Still reconcile a background session's stale inline error: a
+            // failure anchored to a now-superseded tail has recovered, so drop
+            // the card even though the user is not looking at this session.
+            clearInlineErrorIfTranscriptMovedPast(fetched, sessionID: id)
             return
         }
         // The server reads its snapshot before this response arrives. An SSE
@@ -2338,6 +2429,16 @@ final class SessionStore: ObservableObject {
         sessionID id: String,
         isAutoRetry: Bool = false
     ) -> Bool {
+        // A user-initiated send supersedes any pending automatic retry: the
+        // 2s timer would otherwise wake mid-send, get rejected as busy and
+        // paint a forged "Network error" card onto the fresh run (anchored to
+        // the tail message, so it cannot self-clear) whose Retry button then
+        // duplicates the message. Cancelling must happen before the busy guard
+        // below so that even a rejected manual send kills the stale timer.
+        if !isAutoRetry {
+            autoRetryTasksBySession.removeValue(forKey: id)?.cancel()
+            autoRetryCountBySession.removeValue(forKey: id)
+        }
         guard let api,
               !isDeleted(id),
               !activeSessionIDs.contains(id),
@@ -2363,17 +2464,16 @@ final class SessionStore: ObservableObject {
             AppSettings.sessionModels = modelsBySession
         }
         activeSessionIDs.insert(id)
+        // Remember when this turn began. The fallback self-heal must only
+        // trust a `time.completed` marker created after this point: right
+        // after a reconnect the snapshot can still end on the previous
+        // assistant reply while the new one has not been written yet.
+        runStartedAtBySession[id] = Date()
         // A new run starts a fresh stall window; the previous turn's activity
         // may be minutes old and would otherwise show "stalled" immediately.
         noteStreamActivity(for: id)
         inlineErrorsBySession.removeValue(forKey: id)
         lastSentPromptBySession[id] = prompt
-        // A user-initiated send earns a fresh automatic retry; the retry
-        // itself must not reset the counter, or a flapping network could
-        // retry forever.
-        if !isAutoRetry {
-            autoRetryCountBySession[id] = 0
-        }
         autoTitleIfNeeded(
             sessionID: id,
             prompt: prompt.text,
@@ -2874,6 +2974,10 @@ final class SessionStore: ObservableObject {
         inlineErrorsBySession.removeValue(forKey: id)
         sessionStatuses.removeValue(forKey: id)
         lastStreamActivityBySession.removeValue(forKey: id)
+        runStartedAtBySession.removeValue(forKey: id)
+        // The abort counter belongs to the vanished row too; keeping it would
+        // leak one key per session that disappears without a local delete.
+        abortGenerationBySession.removeValue(forKey: id)
         // The transcript belongs to a row that is gone from the server, so it
         // must not stay painted on the right. The selection and the draft are
         // kept on purpose: a refresh can be temporarily short (server restart,
@@ -2925,6 +3029,7 @@ final class SessionStore: ObservableObject {
         }
         lastSentPromptBySession.removeValue(forKey: id)
         lastStreamActivityBySession.removeValue(forKey: id)
+        runStartedAtBySession.removeValue(forKey: id)
         // A deleted session can no longer be compacting; drop its marker so
         // autoSelectRecentSession/select() cannot inherit a stale flag.
         updateCompacting(false, for: id)
@@ -2935,6 +3040,10 @@ final class SessionStore: ObservableObject {
         retryInfoBySession.removeValue(forKey: id)
         inlineErrorsBySession.removeValue(forKey: id)
         unreadSessionIDs.remove(id)
+        // abortGenerationBySession is only ever incremented, never read once
+        // the session is gone. Left behind it grows by one key per session
+        // forever, so drop it wherever the session itself is dropped.
+        abortGenerationBySession.removeValue(forKey: id)
         stopPolling(for: id)
         messageLoadTasks.removeValue(forKey: id)?.cancel()
         autoRetryCountBySession.removeValue(forKey: id)
@@ -3073,6 +3182,10 @@ final class SessionStore: ObservableObject {
                 if !pendingPermissions.contains(where: { $0.id == request.id }) {
                     pendingPermissions.append(request)
                 }
+                // The failed reply restored the card; re-arm its 10s nudge
+                // (the send path cleared `notifiedPermissionIDs` up front and
+                // never put it back, so the request could go un-nudged).
+                schedulePermissionNotification(for: request)
                 errorMessage = UserFacingError.message(error)
             }
         }
@@ -3231,7 +3344,8 @@ final class SessionStore: ObservableObject {
         guard activeSessionIDs.contains(sessionID),
               sessionID == selectedSessionID,
               let last = messages.last(where: { $0.info.role == "assistant" }),
-              last.info.time?.completed != nil else { return }
+              last.info.time?.completed != nil,
+              completionBelongsToCurrentRun(sessionID, message: last) else { return }
         finishRun(sessionID)
         sessionStatuses[sessionID] = "idle"
         flushDeltas()
@@ -3239,6 +3353,26 @@ final class SessionStore: ObservableObject {
             flushQueue(for: sessionID)
         }
         Task { await loadUsage() }
+    }
+
+    /// A completed assistant message only proves *this* run ended when it was
+    /// created after the prompt was sent. Right after a reconnect the fetched
+    /// snapshot can still end on the previous turn's finished reply while the
+    /// new one has not been written yet; treating that as completion cleared
+    /// the busy state, drained the queue into a still-busy server and skipped
+    /// the completion notification.
+    private func completionBelongsToCurrentRun(
+        _ sessionID: String,
+        message: MessageRecord
+    ) -> Bool {
+        guard let started = runStartedAtBySession[sessionID] else { return false }
+        if started == .distantPast { return true }
+        guard let created = message.info.time?.created else { return false }
+        // Server timestamps are milliseconds on the same machine (seconds on
+        // older builds); `serverDate` normalizes either so this comparison does
+        // not silently misjudge completion when the unit differs.
+        let createdAt = serverDate(milliseconds: created)
+        return createdAt >= started.addingTimeInterval(-2)
     }
 
     private func stopPolling(for sessionID: String) {
@@ -3251,7 +3385,18 @@ final class SessionStore: ObservableObject {
         if !pendingAbortRequests.contains(sessionID) {
             abortingSessionIDs.remove(sessionID)
         }
-        abortGenerationBySession[sessionID, default: 0] &+= 1
+        // The bump exists to invalidate stale captured generations. When the
+        // session is already gone (deleted mid-abort, vanished), cleanup
+        // already removed the key and a `default: 0` bump would resurrect it
+        // as a leak nobody clears; removeValue invalidates exactly the same
+        // generations (nil never equals a captured value).
+        if isDeleted(sessionID)
+            || !sessions.contains(where: { $0.id == sessionID }) {
+            abortGenerationBySession.removeValue(forKey: sessionID)
+        } else {
+            abortGenerationBySession[sessionID, default: 0] &+= 1
+        }
+        runStartedAtBySession.removeValue(forKey: sessionID)
         retryInfoBySession.removeValue(forKey: sessionID)
         autoRetryTasksBySession.removeValue(forKey: sessionID)?.cancel()
         stopPolling(for: sessionID)
@@ -3298,6 +3443,12 @@ final class SessionStore: ObservableObject {
         )
         if sessionID == selectedSessionID {
             error.tailMessageID = messages.last?.id
+        } else {
+            // Anchor a background failure to its cached snapshot's tail so a
+            // later background snapshot that has moved past it can clear the
+            // card (see applyMessageSnapshot). Without an anchor it could
+            // never be auto-cleared.
+            error.tailMessageID = messagesCacheBySession[sessionID]?.last?.id
         }
         inlineErrorsBySession[sessionID] = error
     }

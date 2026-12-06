@@ -80,10 +80,26 @@ final class ServerManager: ObservableObject {
     @Published var state: State = .stopped
     @Published var projectDirectory: URL
     @Published private(set) var recentProjects: [URL] = []
-    @Published var logTail = ""
+    /// Full tail mirrored from `server.log`. Deliberately not `@Published`:
+    /// `deveco serve` can log many chunks per second, and publishing each one
+    /// re-evaluated every view that observes ServerManager (sidebar, composer,
+    /// status strip) even when the log sheet was closed.
+    private(set) var logTail = ""
+    /// Throttled copy published only while the log viewer is on screen.
+    @Published private(set) var logSnapshot = ""
     @Published var errorMessage: String?
     @Published private(set) var failureReason: FailureReason?
     @Published private(set) var serverVersion: String?
+    /// True while a backup/restore data transfer holds the lifecycle gate.
+    /// A `start()` racing the restore's directory swap would recreate an
+    /// empty `deveco-data/` and make the restore fail (with the old data
+    /// orphaned as an unreferenced `deveco-data.pre-restore-*` folder).
+    @Published private(set) var isRestoringData = false
+
+    /// Called by the Settings restore flow for the whole stop → swap → boot
+    /// window; `start()` refuses to boot while it is held.
+    func beginDataTransfer() { isRestoringData = true }
+    func endDataTransfer() { isRestoringData = false }
 
     private(set) var port: UInt16 = 4096
 
@@ -183,7 +199,7 @@ final class ServerManager: ObservableObject {
             }
             return
         }
-        guard !startupInFlight, !restartGate.inFlight else { return }
+        guard !startupInFlight, !restartGate.inFlight, !isRestoringData else { return }
         // When the user asked to keep the server between launches, reusing the
         // surviving process is the only safe option: booting a second instance
         // against the same XDG_DATA_HOME risks DB/log corruption. Health is
@@ -254,7 +270,7 @@ final class ServerManager: ObservableObject {
 
     /// Boots a new server process after adoption was not possible.
     private func startFresh() {
-        guard !startupInFlight, !restartGate.inFlight, serverProcess == nil else { return }
+        guard !startupInFlight, !restartGate.inFlight, !isRestoringData, serverProcess == nil else { return }
         beginStartupActivity()
         launchGeneration += 1
         let generation = launchGeneration
@@ -262,6 +278,7 @@ final class ServerManager: ObservableObject {
         errorMessage = nil
         failureReason = nil
         logTail = ""
+        logSnapshot = ""
         startupInFlight = true
         // A previous run may have been killed before `applicationWillTerminate`
         // (pkill, crash, force quit), leaving `deveco serve` orphaned on an
@@ -435,6 +452,11 @@ final class ServerManager: ObservableObject {
         // and FileHandle; cleanUpIO removes the handler there before closing.
         let reader = output.fileHandleForReading
         outputReadQueue = DispatchQueue(label: "deveco.server.output")
+        // Tag every chunk with this launch's generation. A chunk already queued
+        // on the main actor when the server is stopped/restarted would
+        // otherwise be appended to the *new* run's log file and tail,
+        // mislabelling crash diagnostics. Stale generations are dropped.
+        let logGeneration = generation
         outputReadQueue?.sync { [weak self] in
             guard let self else { return }
             reader.readabilityHandler = { [weak self] handle in
@@ -445,7 +467,10 @@ final class ServerManager: ObservableObject {
                 }
                 let text = String(data: data, encoding: .utf8)
                     ?? String(decoding: data, as: UTF8.self)
-                Task { @MainActor [weak self] in self?.appendLog(text) }
+                Task { @MainActor [weak self] in
+                    guard let self, logGeneration == self.launchGeneration else { return }
+                    self.appendLog(text)
+                }
             }
         }
         outputReader = reader
@@ -469,6 +494,12 @@ final class ServerManager: ObservableObject {
     }
 
     func stop() {
+        // Capture the monitor before teardown nils it: its loop calls
+        // `waitpid` on the same leader PID, and the detached reaper below also
+        // calls `waitpid`. Two concurrent reapers on one child is a race (one
+        // gets ECHILD); the reaper waits for the monitor to actually exit
+        // first so only one reaper runs at a time.
+        let monitor = monitorTask
         // Keep the PID record until the group is confirmed gone. Deleting it
         // up front (as this used to) meant a force-quit inside the 1.5s grace
         // period left a surviving orphan that `reapOrphanedServer` could no
@@ -484,6 +515,9 @@ final class ServerManager: ObservableObject {
         // Clearing the PID record here prevents a later escalation from
         // silently leaving a live orphan that no launch can discover.
         Task.detached(priority: .utility) {
+            // Let the monitor loop finish (cancelled in teardown) so it is not
+            // waiting on the same pid concurrently with us.
+            await monitor?.value
             if launched.waitUntilExit(timeout: 3) {
                 ServerManager.clearPIDFile(ifMatching: launched.pid)
             } else {
@@ -522,13 +556,19 @@ final class ServerManager: ObservableObject {
     func stopAndWait(timeout: TimeInterval = 5, cancelRestart: Bool = true) async {
         // Same rule as `stop()`: the PID record must outlive a failed
         // termination, otherwise a surviving orphan becomes unreachable.
+        // Capture the monitor before teardown nils it: its loop `waitpid`s
+        // the same leader PID, and the reaper below must not race it.
+        let monitor = monitorTask
         guard let launched = teardown(clearPIDFile: false, cancelRestart: cancelRestart) else {
             Self.clearStalePIDRecord()
             return
         }
         launched.terminate(gracePeriod: 0)
         var exited = await Task.detached(priority: .userInitiated) {
-            launched.waitUntilExit(timeout: timeout)
+            // Let the monitor loop finish (cancelled in teardown) so only one
+            // reaper runs at a time — same fix `stop()` already got.
+            await monitor?.value
+            return launched.waitUntilExit(timeout: timeout)
         }.value
         if !exited {
             launched.forceKill()
@@ -688,13 +728,18 @@ final class ServerManager: ObservableObject {
     /// Called when the app becomes active. App Nap can suspend the boot task
     /// while the app is in the background even though the server is already
     /// healthy, leaving the UI stuck on "Starting…".
+    ///
+    /// Only a *starting* run is rescued here. A `.failed` state (including
+    /// `.unhealthy`) keeps its diagnosis: letting one lucky 200 flip a
+    /// half-dead/unhealthy process back to "running" hid the real failure and
+    /// made the status flap. The user restarts explicitly from a failure.
     func recheckHealthIfNeeded() {
-        guard state == .starting || state == .failed else { return }
+        guard state == .starting else { return }
         guard let launched = serverProcess, isServerAlive(launched) else { return }
         Task { [weak self] in
             guard let self else { return }
             let healthy = await self.probeHealth()
-            guard healthy, (self.state == .starting || self.state == .failed) else { return }
+            guard healthy, self.state == .starting else { return }
             // A stop/start while the probe was in flight must not mark the
             // replacement process as running.
             guard self.serverProcess?.pid == launched.pid else { return }
@@ -702,9 +747,10 @@ final class ServerManager: ObservableObject {
         }
     }
 
-    private func markRunning() {
-        // 只有在启动中或显式复查态才能置为 running，防止失败态被误改。
-        guard state == .starting || state == .failed else { return }
+    /// Internal so tests can pin the P2-6 rule (never revive `.failed`).
+    func markRunning() {
+        // 只有启动中才能置为 running，防止失败态被一次侥幸的 200 翻回运行。
+        guard state == .starting else { return }
         Log.server.info("health check passed — server ready")
         state = .running
         errorMessage = nil
@@ -998,10 +1044,53 @@ final class ServerManager: ObservableObject {
         // leak that eventually stalls the main thread. Trim every append.
         logTail = String((logTail + safe).suffix(Self.maxLogTailCharacters))
         logHandle?.write(Data(safe.utf8))
+        publishLogIfVisible()
     }
 
     /// Upper bound for the in-memory log tail mirrored from `server.log`.
     static let maxLogTailCharacters = 20_000
+
+    private static let logPublishInterval: TimeInterval = 0.5
+    private var logViewerVisible = false
+    private var lastLogPublish = Date.distantPast
+    private var logPublishTask: Task<Void, Never>?
+
+    /// The log sheet owns the only view that needs live tail updates.
+    func beginLogViewer() {
+        logViewerVisible = true
+        lastLogPublish = Date()
+        logSnapshot = logTail
+    }
+
+    func endLogViewer() {
+        logViewerVisible = false
+        logPublishTask?.cancel()
+        logPublishTask = nil
+    }
+
+    private func publishLogIfVisible() {
+        guard logViewerVisible else { return }
+        let now = Date()
+        if now.timeIntervalSince(lastLogPublish) >= Self.logPublishInterval {
+            lastLogPublish = now
+            logSnapshot = logTail
+            return
+        }
+        guard logPublishTask == nil else { return }
+        logPublishTask = Task { [weak self] in
+            try? await Task.sleep(
+                nanoseconds: UInt64(Self.logPublishInterval * 1_000_000_000)
+            )
+            guard let self else { return }
+            guard self.logViewerVisible else {
+                self.logPublishTask = nil
+                return
+            }
+            self.lastLogPublish = Date()
+            self.logSnapshot = self.logTail
+            self.logPublishTask = nil
+        }
+    }
 
     /// One-clipboard support bundle: versions, paths, state, and the server
     /// log tail — enough to diagnose a report without asking follow-ups.
@@ -1106,8 +1195,15 @@ final class ServerManager: ObservableObject {
             do {
                 try FileManager.default.moveItem(at: restored, to: dataDir)
             } catch {
-                // 新数据移动失败，立刻恢复旧数据。
+                // 新数据移动失败，立刻恢复旧数据。若失败原因是启动竞态重建了
+                // 一个空的 deveco-data 目录（restoreInFlight 之外仍有极小
+                // 窗口），先移走这个空目录再回滚；只有目录为空时才允许删除，
+                // 防止误删真实数据。
                 if didRenameOld {
+                    if FileManager.default.fileExists(atPath: dataDir.path),
+                       (try? FileManager.default.contentsOfDirectory(atPath: dataDir.path))?.isEmpty == true {
+                        try? FileManager.default.removeItem(at: dataDir)
+                    }
                     try? FileManager.default.moveItem(at: backupURL, to: dataDir)
                 }
                 try? FileManager.default.removeItem(at: staging)

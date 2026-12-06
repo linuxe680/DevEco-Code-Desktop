@@ -515,3 +515,30 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 - **通知路由确认闭环**：完成与权限通知均已带 sessionID 且 AppDelegate 路由（评审项 #4 无需改动）
 - 验证：`swift build` 零警告；`swift test` **71/71**（新增 recents 去重上限、pin 往返、删除清 pin 3 项）
 - 遗留：子任务树（children 端点已验证 `GET /session/{id}/children` → Session[]）与多窗口按计划放 v0.6 大批；composer 状态机下沉先行
+
+# 第十轮审计修复（2026-12-06，CODE_REVIEW_2026-12-06 后续）
+
+4 路并行深审（最近 3 提交新代码 / SessionStore 状态机 / 渲染热路径 / 网络·进程·存储层）发现并全部修复，`swift build` 零警告、`swift test` **470/470**（447 + 本轮新增 23 条回归）：
+
+**严重**
+- 恢复数据与并发 `start()` 无互斥 → `ServerManager.isRestoringData` 门 + `beginDataTransfer/endDataTransfer`，restore 全程持门；`restoreData` 回滚前允许清掉空的 `deveco-data`（防启动竞态卡死回滚）。
+- `performSend`（用户发起）不取消旧自动重试任务 → 2s 定时器唤醒后伪造 "Network error" 卡片且 Retry 重复发言。修复：非 autoRetry 发送先 `cancel()` 并清计数（busy 守卫之前）。
+
+**中**
+- 备份不停服务器（ditto 热拷贝 SQLite 撕裂）→ 备份流程对齐 restore：stopAndWait → backupData → start。
+- `ToolOutputView`：`.markdown` 分支补行数截断（此前未截断的超大 webfetch 每 delta 全量解析）；`kind` 扫描限头部 8KB；`slice` 行计数改单遍字节扫描 + 修结尾 `\n` 幽灵行 off-by-one（`AuditRound9` 旧语义测试按新语义更新）。
+- `TranscriptRows` 指纹每 delta 重扫全部密封文本 → 按消息缓存（廉价 marker + 字节指纹两级），每 delta 只做 O(会话数×小哈希)；指纹补齐 `state.input`（递归 JSON FNV）、mime/filename/url/synthetic/ignored。已知边界（注释中如实记录）：同长度字符串改写 / 同顶层键数的 object 改写对 marker 不可见，靠下次结构变化自愈。
+- P1-6 落地：`ProviderStore.connect` / `ToolingStore.connect` / `configureLocation` 在 URL/项目变化时先清已发布旧状态再 fetch。
+- `ToolCardView` 摘除 `@EnvironmentObject store`（P0-4 漏网残留）：新增 `ToolCardContext` props（Equatable 按 pending question id 比较），MessageBubble/PartView/ToolRunPanel 透传，ChatView 一次构造；工具卡改 Equatable，打字不再触发全部可见工具卡重算。
+
+**低**
+- `clearStaleServerState` 补清 `retryInfoBySession`（旧 retry 徽标残留 + stalled 检测失效）。
+- `finishRun` 不再为已删除/已消失会话重建 `abortGenerationBySession` 键（改 removeValue，失效语义等价）。
+- `markRunning` 只从 `.starting` 复活（删掉 `|| .failed` 潜伏复活路径）；`stopAndWait` 对齐 `stop()` 先等 monitor 再回收（消除双 waitpid）。
+- `Export.metaSuffix` 改用 `serverDate` 自适应秒/毫秒；`ToolingStore.load` 拆四路独立 catch（部分失败保留已成功数据），新增 `loadLanesOverrideForTesting` seam。
+- `ImageCache.cacheKey` 只哈希首尾 4KB + 总长（多 MB data: URL 每帧全字节 FNV → O(1)）。
+- `StreamingReveal` 增量追加快路径（`hasPrefix` 字节前缀校验 + 只切段新尾），消除长回复 O(n²) 字素比较与追平后的全量重建。
+
+**测试**：新增 `AuditRound10Tests`（4）、`ToolRenderFixTests`（8）、`StoreCleanupFixTests`（8）、`BackupRestoreFixTests`（4）；修正 `AuditRound9` slice 旧语义测试与 `SessionIsolation` 的 finishRun 前置条件。
+
+**如实说明**：`MessageBubble` 内 `visiblePartText` 的"判空 + 渲染"两次计算（P2-11 的 3 次 → 2 次残留）未再收敛——跨子视图共享需引入全局 memo（staleness 风险大于收益），保留现状。

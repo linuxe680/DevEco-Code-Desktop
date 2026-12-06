@@ -24,6 +24,18 @@ final class ToolingStore: ObservableObject {
         generation &+= 1
         loadTask?.cancel()
         loadTask = nil
+        // Same for state that is already published: while the new server's
+        // `load()` is in flight, the old workspace's skills/agents must not
+        // stay visible (and selectable). `directory`/`workspace` are kept —
+        // the caller re-applies the location via `configureLocation` right
+        // after connect.
+        if let current = api, current.baseURL != baseURL {
+            skills = []
+            agents = []
+            mcpStatus = [:]
+            errorMessage = nil
+            isLoading = false
+        }
         api = APIClient(baseURL: baseURL)
         startTrackedLoad()
     }
@@ -34,9 +46,15 @@ final class ToolingStore: ObservableObject {
         self.workspace = workspace
         guard changed, api != nil else { return }
         // A project switch must invalidate the fetch already running for the
-        // previous location; its skills/agents belong to another workspace.
+        // previous location; its skills/agents belong to another workspace —
+        // and the published ones must go too, before the new fetch lands.
         generation &+= 1
         loadTask?.cancel()
+        skills = []
+        agents = []
+        mcpStatus = [:]
+        errorMessage = nil
+        isLoading = false
         startTrackedLoad()
     }
 
@@ -77,6 +95,17 @@ final class ToolingStore: ObservableObject {
         errorMessage = nil
     }
 
+    /// Test seam: when set, `load()` takes its lane results from here instead
+    /// of the network (no APIClient mocking infrastructure exists).
+    struct Lanes {
+        var skills: Result<[SkillInfo], Error>
+        var agents: Result<[AgentInfo], Error>
+        var mcp: Result<[String: MCPStatus], Error>
+        var capabilities: Result<ExperimentalCapabilities, Error>
+    }
+
+    var loadLanesOverrideForTesting: (() async -> Lanes)?
+
     func load() async {
         guard let api else { return }
         generation &+= 1
@@ -84,24 +113,47 @@ final class ToolingStore: ObservableObject {
         isLoading = true
         errorMessage = nil
         let query = locationQuery
-        async let skillsFetch: SkillListResponse = api.get("api/skill", query: query)
-        async let agentsFetch: AgentListResponse = api.get("api/agent", query: query)
-        async let mcpFetch: [String: MCPStatus] = api.get("mcp")
-        async let capabilitiesFetch: ExperimentalCapabilities = api.get("experimental/capabilities")
-        do {
-            let loadedSkills = try await skillsFetch.data
-            let loadedAgents = try await agentsFetch.data
-            let loadedMCP = try await mcpFetch
-            let loadedCapabilities = try await capabilitiesFetch
-            guard current == generation else { return }
-            skills = loadedSkills
-            agents = loadedAgents
-            mcpStatus = loadedMCP
-            capabilities = loadedCapabilities
-            isLoading = false
-        } catch {
-            guard current == generation else { return }
-            errorMessage = UserFacingError.message(error)
+        let lanes: Lanes
+        if let override = loadLanesOverrideForTesting {
+            lanes = await override()
+        } else {
+            async let skillsFetch: SkillListResponse = api.get("api/skill", query: query)
+            async let agentsFetch: AgentListResponse = api.get("api/agent", query: query)
+            async let mcpFetch: [String: MCPStatus] = api.get("mcp")
+            async let capabilitiesFetch: ExperimentalCapabilities = api.get("experimental/capabilities")
+            var skillsResult: Result<[SkillInfo], Error>
+            var agentsResult: Result<[AgentInfo], Error>
+            var mcpResult: Result<[String: MCPStatus], Error>
+            var capabilitiesResult: Result<ExperimentalCapabilities, Error>
+            do { skillsResult = .success(try await skillsFetch.data) }
+            catch { skillsResult = .failure(error) }
+            do { agentsResult = .success(try await agentsFetch.data) }
+            catch { agentsResult = .failure(error) }
+            do { mcpResult = .success(try await mcpFetch) }
+            catch { mcpResult = .failure(error) }
+            do { capabilitiesResult = .success(try await capabilitiesFetch) }
+            catch { capabilitiesResult = .failure(error) }
+            lanes = Lanes(
+                skills: skillsResult,
+                agents: agentsResult,
+                mcp: mcpResult,
+                capabilities: capabilitiesResult
+            )
+        }
+        // Lane-by-lane publication: one flaky or missing endpoint (e.g. an
+        // older server without `experimental/capabilities`) must not throw
+        // away the skills/agents that already succeeded — the whole page
+        // would otherwise render empty on a partial failure.
+        guard current == generation else { return }
+        do { skills = try lanes.skills.get() }
+        catch { errorMessage = UserFacingError.message(error) }
+        do { agents = try lanes.agents.get() }
+        catch { errorMessage = UserFacingError.message(error) }
+        do { mcpStatus = try lanes.mcp.get() }
+        catch { errorMessage = UserFacingError.message(error) }
+        do { capabilities = try lanes.capabilities.get() }
+        catch { errorMessage = UserFacingError.message(error) }
+        if current == generation {
             isLoading = false
         }
     }
