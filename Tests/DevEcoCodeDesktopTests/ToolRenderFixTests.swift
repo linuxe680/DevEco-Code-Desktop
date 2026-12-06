@@ -123,6 +123,31 @@ final class ToolRenderFixTests: XCTestCase {
 
     // MARK: - StreamingReveal fast path
 
+    /// Deterministic ratchet (BRIEF: "赢下来的结果写进棘轮"): while a reply
+    /// streams, the sealed prefix is unchanged, so a frame must recompute
+    /// zero per-message byte fingerprints. The regression this pins cost
+    /// O(sealed bytes) per delta (~10.8 ms/frame at 500 messages in A/B).
+    func testStreamingFrameComputesNoSealedFingerprints() {
+        let cache = TranscriptRowCache()
+        var messages = (0..<40).map { index in
+            MessageRecord(
+                info: MessageInfo(id: "m\(index)", role: index % 2 == 0 ? "user" : "assistant"),
+                parts: [Part(id: "p\(index)", type: "text", text: "body \(index)")]
+            )
+        }
+        _ = cache.rows(for: messages, revision: 1)
+        XCTAssertEqual(cache.fingerprintsComputedLastCall, 39, "first call fingerprints the sealed prefix once")
+
+        for frame in 2...30 {
+            messages[messages.count - 1].parts[0].text = "body tail +\(frame)"
+            _ = cache.rows(for: messages, revision: frame)
+            XCTAssertEqual(
+                cache.fingerprintsComputedLastCall, 0,
+                "an unchanged sealed prefix must not be byte-scanned again (frame \(frame))"
+            )
+        }
+    }
+
     @MainActor
     private func waitUntilFinished(
         _ reveal: StreamingReveal,

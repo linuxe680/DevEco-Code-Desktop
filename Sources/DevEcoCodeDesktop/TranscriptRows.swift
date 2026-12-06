@@ -88,6 +88,11 @@ final class TranscriptRowCache {
     private var fingerprintCache: [String: (marker: UInt64, value: UInt64)] = [:]
     private var prefixMarkers: [UInt64] = []
     private var prefixValues: [UInt64] = []
+    /// Deterministic ratchet counter: how many per-message byte fingerprints
+    /// the last `rows` call had to compute. While a reply streams, the sealed
+    /// prefix does not change, so this must stay at 0 per frame — the
+    /// regression this guards against cost O(sealed bytes) on every delta.
+    private(set) var fingerprintsComputedLastCall = 0
 
     /// Whole-result memo. `SessionStore.transcriptRevision` bumps on every
     /// transcript mutation, so an unchanged revision with an unchanged count
@@ -164,6 +169,7 @@ final class TranscriptRowCache {
     private func prefixSignature(for messages: [MessageRecord], count: Int) -> UInt64 {
         var hasher = Hasher()
         hasher.combine(count)
+        var computed = 0
         let arraysMatch = prefixMarkers.count == count
         var rebuiltMarkers: [UInt64] = []
         var rebuiltValues: [UInt64] = []
@@ -181,6 +187,7 @@ final class TranscriptRowCache {
                 value = cached.value
             } else {
                 value = Self.messageFingerprint(of: message)
+                computed += 1
                 fingerprintCache[message.info.id] = (marker, value)
             }
             hasher.combine(value)
@@ -198,6 +205,7 @@ final class TranscriptRowCache {
             prefixMarkers = rebuiltMarkers
             prefixValues = rebuiltValues
         }
+        fingerprintsComputedLastCall = computed
         return UInt64(bitPattern: Int64(hasher.finalize()))
     }
 
