@@ -426,6 +426,10 @@ private struct WorkPanelFilesView: View {
             ).path
             if let attributes = try? FileManager.default.attributesOfItem(atPath: resolved),
                let size = attributes[.size] as? NSNumber, size.intValue > 256 * 1024 {
+                // Same stale-response rule as the read path below: tapping a
+                // second file while this task was queued must not paint the
+                // first file's "too large" notice over the new preview.
+                guard previewPath == filePath else { return }
                 preview = String(
                     format: NSLocalizedString("File is too large to preview (%lld bytes).", comment: ""),
                     size.int64Value

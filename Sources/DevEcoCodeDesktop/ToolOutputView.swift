@@ -102,16 +102,27 @@ struct ToolOutputView: View {
 
     /// Slices on newlines, preserving empty lines so the visible prefix is
     /// byte-identical to the original.
+    ///
+    /// The line count is derived from a single pass over the UTF-8 bytes and
+    /// the split stops at `limit`. Splitting the whole string into an array of
+    /// substrings first allocated one entry per line on every render — the very
+    /// cost this view exists to avoid for a long build log.
     static func slice(_ text: String, limit: Int) -> Slice {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        guard lines.count > limit, limit > 0 else {
-            let longest = lines.reduce(0) { max($0, $1.utf8.count) }
+        let newlineCount = text.utf8.reduce(0) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
+        let lineCount = newlineCount + 1
+        guard lineCount > limit, limit > 0 else {
+            let longest = text
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .reduce(0) { max($0, $1.utf8.count) }
             return Slice(text: text, hiddenLines: 0, longestLine: longest)
         }
-        let longest = lines.prefix(limit).reduce(0) { max($0, $1.utf8.count) }
+        let visible = text
+            .split(separator: "\n", maxSplits: limit, omittingEmptySubsequences: false)
+            .prefix(limit)
+        let longest = visible.reduce(0) { max($0, $1.utf8.count) }
         return Slice(
-            text: lines.prefix(limit).joined(separator: "\n"),
-            hiddenLines: lines.count - limit,
+            text: visible.joined(separator: "\n"),
+            hiddenLines: lineCount - limit,
             longestLine: longest
         )
     }
@@ -129,27 +140,51 @@ struct ToolOutputView: View {
             case .raw:
                 codeSurface(Text(sliced.text), sliced: sliced)
             case .markdown:
-                MarkdownContentView(content: output)
+                // Prose keeps the Markdown pipeline, but it still needs the
+                // copy action: the previous renderer attached one to every
+                // tool result, and dropping it here silently removed the only
+                // way to copy a web-fetch / task / memory body.
+                VStack(alignment: .leading, spacing: 6) {
+                    MarkdownContentView(content: output)
+                    if showsCopyAction {
+                        overflowFooter(hidden: 0)
+                    }
+                }
             }
         }
     }
 
     /// Monospaced surface shared by raw and diff output.
     private func codeSurface(_ text: Text, sliced: Slice) -> some View {
+        // Wrapping has to happen *outside* the horizontal scroll view. Inside
+        // it the proposed width is unbounded, so neither `fixedSize(horizontal:
+        // false)` nor `frame(maxWidth:)` can constrain a line — the guard was
+        // inert and a minified JSON still built a canvas thousands of points
+        // wide, which is exactly the freeze it was meant to prevent.
         let wraps = sliced.longestLine > Self.wrapThreshold
+        let styled = text
+            .font(.system(
+                size: ChatTypography.code(chatFontSize),
+                weight: .regular,
+                design: .monospaced
+            ))
+            .lineSpacing(max(1, ChatTypography.lineSpacing(chatFontSize) * 0.35))
+            .textSelection(.enabled)
+
         return VStack(alignment: .leading, spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                text
-                    .font(.system(
-                        size: ChatTypography.code(chatFontSize),
-                        weight: .regular,
-                        design: .monospaced
-                    ))
-                    .lineSpacing(max(1, ChatTypography.lineSpacing(chatFontSize) * 0.35))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: !wraps, vertical: false)
-                    .frame(maxWidth: wraps ? .infinity : nil, alignment: .leading)
-                    .padding(10)
+            Group {
+                if wraps {
+                    styled
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        styled
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(10)
+                    }
+                }
             }
             .background(Theme.refinedSurfaceFill)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -165,14 +200,29 @@ struct ToolOutputView: View {
     private func overflowFooter(hidden: Int) -> some View {
         HStack(spacing: 8) {
             if hidden > 0 {
-                Text(String(
-                    format: NSLocalizedString("… %d more lines", comment: "tool output overflow"),
-                    hidden
-                ))
-                .font(.system(size: ChatTypography.micro(chatFontSize)))
-                .foregroundStyle(.secondary)
+                if showAll {
+                    // At the hard cap there is no "Show all" left to offer.
+                    // Saying "…N more lines" without a button looked like a
+                    // bug; state the truncation instead of inviting a click
+                    // that cannot happen.
+                    Text(String(
+                        format: NSLocalizedString(
+                            "… %d more lines not shown (limit %d)",
+                            comment: "tool output truncated at the hard cap"
+                        ),
+                        hidden,
+                        Self.hardLineLimit
+                    ))
+                    .font(.system(size: ChatTypography.micro(chatFontSize)))
+                    .foregroundStyle(.secondary)
+                } else {
+                    Text(String(
+                        format: NSLocalizedString("… %d more lines", comment: "tool output overflow"),
+                        hidden
+                    ))
+                    .font(.system(size: ChatTypography.micro(chatFontSize)))
+                    .foregroundStyle(.secondary)
 
-                if !showAll {
                     Button(NSLocalizedString("Show all", comment: "tool output overflow")) {
                         showAll = true
                     }

@@ -26,6 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // first request. Replacing it with a memory-only cache prevents
         // `Cache.db` from being read or deleted while a URLSession is alive.
         URLCache.shared = URLCache(memoryCapacity: 8 * 1024 * 1024, diskCapacity: 0, diskPath: nil)
+        // Clicking a pasted screenshot writes it into Caches so LaunchServices
+        // can open it. Clear copies from earlier launches off the main thread.
+        Task.detached(priority: .utility) { AttachmentTempStore.sweep() }
         // Re-assert the bundle icon at runtime. The Dock otherwise keeps the
         // previous icon for this bundle id until a full logout/restart.
         // Read the .icns off the main thread: it is a few hundred KB and its

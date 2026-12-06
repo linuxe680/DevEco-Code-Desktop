@@ -122,6 +122,20 @@ enum TranscriptExporter {
                     lines.append("")
                 }
             }
+        case "file":
+            // Attachments used to fall through `default`, so an image-only
+            // prompt exported as an empty section and a text+image message
+            // lost the image entirely. Reuse the copy-path label so the
+            // clipboard and the .md file describe an attachment the same way.
+            guard !part.isInjected else { return }
+            let line = MessageBubble.attachmentLine(
+                filename: part.filename,
+                mime: part.mime,
+                url: part.url
+            )
+            guard !line.isEmpty else { return }
+            lines.append("- 📎 \(escapeMarkdown(line))")
+            lines.append("")
         case "reasoning":
             guard !part.isInjected else { return }
             // Reasoning shares the same bookkeeping-line filtering as visible

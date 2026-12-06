@@ -183,18 +183,38 @@ final class ProviderStore: ObservableObject {
             savedPermissions = response.data ?? []
             // 服务端是"Always allow"规则的唯一真相：用服务端列表覆盖客户端缓存，
             // 避免用户在设置页撤销后客户端仍按旧规则自动放行。
-            let rules = savedPermissions.compactMap { saved -> String? in
-                let action = saved.action ?? ""
-                let resource = saved.resource ?? ""
-                if action.isEmpty { return nil }
-                return resource.isEmpty ? "\(action)|" : "\(action)|\(resource)"
+            if let rules = Self.permissionRules(from: savedPermissions) {
+                AppSettings.savedPermissionRules = rules
+                NotificationCenter.default.post(name: .savedPermissionsDidChange, object: nil)
             }
-            AppSettings.savedPermissionRules = rules
-            NotificationCenter.default.post(name: .savedPermissionsDidChange, object: nil)
         } catch {
             guard generation == connectionGeneration, api === self.api else { return }
             errorMessage = UserFacingError.message(error)
         }
+    }
+
+    /// Maps `/api/permission/saved` to the `"tool|pattern"` keys this client
+    /// answers permission requests with.
+    ///
+    /// Returns `nil` when the payload is a schema this build cannot read:
+    /// records arrived but none of them named a tool. Overwriting in that case
+    /// would erase every client-side "Always allow" rule the user just
+    /// recorded, so the caller keeps the local set instead. An empty list is a
+    /// genuine "nothing saved" and returns `[]`, which does overwrite.
+    nonisolated static func permissionRules(from saved: [SavedPermission]) -> [String]? {
+        if saved.isEmpty { return [] }
+        let rules = saved.compactMap { record -> String? in
+            guard let action = record.action, !action.isEmpty else { return nil }
+            // v2 puts the literal decision in `action` (see
+            // `PermissionRequest.tool`). Such a record carries no tool
+            // identity, so keying it as "allow|resource" would store a rule
+            // that can never match.
+            let lowered = action.lowercased()
+            if lowered == "allow" || lowered == "deny" { return nil }
+            let resource = record.resource ?? ""
+            return resource.isEmpty ? "\(action)|" : "\(action)|\(resource)"
+        }
+        return rules.isEmpty ? nil : rules
     }
 
     /// Revokes an "Always allow" rule.

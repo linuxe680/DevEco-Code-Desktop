@@ -325,6 +325,7 @@
 /* 工具输出溢出 */
 "… %d more lines" = "…还有 %d 行";
 "Show all" = "显示全部";
+"… %d more lines not shown (limit %d)" = "…另有 %d 行未显示（上限 %d 行）";
 "Read" = "读取";
 "Write" = "写入";
 "Edit" = "编辑";

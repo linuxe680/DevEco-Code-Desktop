@@ -229,6 +229,51 @@ enum ImageCache {
     }
 }
 
+/// LaunchServices cannot open a `data:` URL, so clicking a pasted screenshot
+/// materializes its bytes into `~/Library/Caches`. That used to be a fresh
+/// UUID-named copy per click, never deleted — a few dozen image clicks left
+/// megabytes behind forever.
+///
+/// The name is now derived from the content, so repeated clicks on the same
+/// attachment reuse one file, and `sweep()` clears copies left by earlier
+/// launches. Only names carrying `filePrefix` are ever touched.
+enum AttachmentTempStore {
+    static let filePrefix = "deveco-attachment-"
+
+    static func directory() -> URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    }
+
+    static func url(for data: Data, extension ext: String) -> URL? {
+        guard let directory = directory() else { return nil }
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in data {
+            hash ^= UInt64(byte)
+            hash = hash &* 1_097_951_011
+        }
+        return directory.appendingPathComponent("\(filePrefix)\(data.count)-\(hash).\(ext)")
+    }
+
+    /// Deletes attachment copies older than `age`. Runs at launch so the cache
+    /// directory cannot grow without bound.
+    static func sweep(olderThan age: TimeInterval = 24 * 60 * 60, now: Date = Date()) {
+        guard let directory = directory() else { return }
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for entry in entries where entry.lastPathComponent.hasPrefix(filePrefix) {
+            let values = try? entry.resourceValues(forKeys: keys)
+            guard values?.isRegularFile == true else { continue }
+            let modified = values?.contentModificationDate ?? .distantPast
+            guard now.timeIntervalSince(modified) > age else { continue }
+            try? FileManager.default.removeItem(at: entry)
+        }
+    }
+}
+
 /// File attachment from a prompt or an agent message. Images render inline
 /// (data: and file: URLs both verified in stored traffic); other types show
 /// as a chip. Clicking opens the content.
@@ -336,10 +381,9 @@ struct AttachmentChip: View {
         guard let urlString else { return }
         if urlString.hasPrefix("data:") {
             // LaunchServices cannot open data URLs — materialize to a cache file.
-            guard let url = URL(string: urlString), let data = try? Data(contentsOf: url),
-                  let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+            guard let url = URL(string: urlString), let data = try? Data(contentsOf: url) else { return }
             let ext = mime == "image/jpeg" ? "jpg" : (mime == "image/gif" ? "gif" : "png")
-            let fileURL = caches.appendingPathComponent("deveco-attachment-\(UUID().uuidString).\(ext)")
+            guard let fileURL = AttachmentTempStore.url(for: data, extension: ext) else { return }
             try? data.write(to: fileURL)
             NSWorkspace.shared.open(fileURL)
             return

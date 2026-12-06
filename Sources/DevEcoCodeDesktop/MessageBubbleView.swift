@@ -41,6 +41,29 @@ struct MessageBubble: View {
         }
     }
 
+    /// One attachment as a copyable line. A pasted image is carried as a
+    /// multi-kilobyte `data:` URL; appending that to the clipboard turns
+    /// "copy message" into a wall of base64, so inline payloads collapse to
+    /// the filename (or a type placeholder) and only real file URLs survive.
+    private func attachmentLine(_ part: Part) -> String {
+        Self.attachmentLine(filename: part.filename, mime: part.mime, url: part.url)
+    }
+
+    /// Pure form so the copy/export contract can be tested without SwiftUI.
+    static func attachmentLine(filename: String?, mime: String?, url: String?) -> String {
+        let name = filename?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let link = url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if link.hasPrefix("data:") {
+            if !name.isEmpty { return name }
+            let isImage = mime?.hasPrefix("image/") == true
+            return NSLocalizedString(
+                isImage ? "Image" : "Attachment",
+                comment: "attachment label"
+            )
+        }
+        return [name, link].filter { !$0.isEmpty }.joined(separator: " — ")
+    }
+
     /// Plain text content of the message, for copy / export actions.
     /// File parts are included so an attachment-only message has something
     /// to copy instead of silently clearing the pasteboard.
@@ -48,9 +71,8 @@ struct MessageBubble: View {
         message.parts.compactMap { part -> String? in
             guard !part.isInjected else { return nil }
             if part.type == "file" {
-                let name = part.filename?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let url = part.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return [name, url].filter { !$0.isEmpty }.joined(separator: " — ")
+                let line = attachmentLine(part)
+                return line.isEmpty ? nil : line
             }
             guard part.type == "text", let text = part.text else { return nil }
             let cleaned = visiblePartText(text, useMarkdown: !isUser)
@@ -66,9 +88,8 @@ struct MessageBubble: View {
         message.parts.compactMap { part -> String? in
             guard !part.isInjected else { return nil }
             if part.type == "file" {
-                let name = part.filename?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let url = part.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return [name, url].filter { !$0.isEmpty }.joined(separator: " — ")
+                let line = attachmentLine(part)
+                return line.isEmpty ? nil : line
             }
             if part.type == "reasoning", let text = part.text, !text.isEmpty {
                 return "<details><summary>\(NSLocalizedString("Thinking", comment: ""))</summary>\n\n\(text)\n\n</details>"

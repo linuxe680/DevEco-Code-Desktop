@@ -485,11 +485,11 @@ final class ServerManager: ObservableObject {
         // silently leaving a live orphan that no launch can discover.
         Task.detached(priority: .utility) {
             if launched.waitUntilExit(timeout: 3) {
-                ServerManager.writePIDFile(nil)
+                ServerManager.clearPIDFile(ifMatching: launched.pid)
             } else {
                 launched.forceKill()
                 if launched.waitUntilExit(timeout: 1) {
-                    ServerManager.writePIDFile(nil)
+                    ServerManager.clearPIDFile(ifMatching: launched.pid)
                 }
             }
         }
@@ -537,7 +537,10 @@ final class ServerManager: ObservableObject {
             }.value
         }
         if exited {
-            Self.writePIDFile(nil)
+            // Only drop the record this process owns: a restart can boot a new
+            // server while this wait is still in flight, and wiping its record
+            // would make the new process invisible to adoption/reaping.
+            Self.clearPIDFile(ifMatching: launched.pid)
         }
     }
 
@@ -557,7 +560,7 @@ final class ServerManager: ObservableObject {
             exited = launched.waitUntilExit(timeout: 1)
         }
         if exited {
-            Self.writePIDFile(nil)
+            Self.clearPIDFile(ifMatching: launched.pid)
         }
     }
 
@@ -1112,7 +1115,14 @@ final class ServerManager: ObservableObject {
             }
             // 新数据已就位；保留旧目录作为回滚副本，等下一次成功启动再清理。
             try? FileManager.default.removeItem(at: staging)
+            Self.discardPreviousRestoreBackup()
             UserDefaults.standard.set(backupURL.path, forKey: "pendingRestoreBackup")
+            // The copy above must survive this restore's first healthy start.
+            // `markRunning()` reads this flag: true means "the user already used
+            // the restored server, the rollback copy can go". Leaving it set
+            // from an earlier restore deleted the new copy on the very first
+            // boot — exactly when a bad archive is most likely to be noticed.
+            UserDefaults.standard.set(false, forKey: "restoreBackupRestoredServerUsed")
         } catch {
             if didRenameOld && !FileManager.default.fileExists(atPath: dataDir.path) {
                 try? FileManager.default.moveItem(at: backupURL, to: dataDir)
@@ -1132,11 +1142,35 @@ final class ServerManager: ObservableObject {
         // next healthy start, when they can be pruned safely.
         guard UserDefaults.standard.bool(forKey: "restoreBackupRestoredServerUsed") else { return }
         let url = URL(fileURLWithPath: path)
-        if url.path.hasPrefix(Self.applicationSupportDirectory().path) {
+        if Self.isInsideSupportDirectory(url) {
             try? FileManager.default.removeItem(at: url)
         }
         UserDefaults.standard.removeObject(forKey: "pendingRestoreBackup")
         UserDefaults.standard.removeObject(forKey: "restoreBackupRestoredServerUsed")
+    }
+
+    /// Drops the rollback copy left behind by an earlier restore. Restoring a
+    /// second archive without the first copy having been pruned used to orphan
+    /// it: `pendingRestoreBackup` was overwritten, so nothing could ever find
+    /// that directory again and a full data directory stayed on disk for good.
+    nonisolated private static func discardPreviousRestoreBackup() {
+        guard let path = UserDefaults.standard.string(forKey: "pendingRestoreBackup") else { return }
+        let url = URL(fileURLWithPath: path)
+        if isInsideSupportDirectory(url) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        UserDefaults.standard.removeObject(forKey: "pendingRestoreBackup")
+        UserDefaults.standard.removeObject(forKey: "restoreBackupRestoredServerUsed")
+    }
+
+    /// Guards a recursive `removeItem`. A plain `hasPrefix` also accepts a
+    /// sibling whose name merely starts with ours (`…/DevEcoCodeDesktop-old`),
+    /// so compare on a path-component boundary.
+    nonisolated static func isInsideSupportDirectory(_ url: URL) -> Bool {
+        let root = applicationSupportDirectory().standardizedFileURL.path
+        let path = url.standardizedFileURL.path
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        return path == root || path.hasPrefix(prefix)
     }
 
     nonisolated static func resolveDevecoExecutable() -> URL? {
@@ -1374,9 +1408,19 @@ final class ServerManager: ObservableObject {
         let port: UInt16
     }
 
+    nonisolated private static let pidFileLock = NSLock()
+
+    nonisolated private static func withPIDFileLock<T>(_ body: () -> T) -> T {
+        pidFileLock.lock()
+        defer { pidFileLock.unlock() }
+        return body()
+    }
+
     /// Parses both the current `pid:port` format and the legacy pid-only one.
     nonisolated static func readPIDRecord() -> ServerPIDRecord? {
-        readPIDRecord(at: pidFileURL)
+        withPIDFileLock {
+            readPIDRecord(at: pidFileURL)
+        }
     }
 
     nonisolated static func readPIDRecord(at url: URL) -> ServerPIDRecord? {
@@ -1389,13 +1433,46 @@ final class ServerManager: ObservableObject {
     }
 
     nonisolated static func writePIDFile(_ pid: pid_t?, port: UInt16? = nil) {
-        let url = pidFileURL
+        withPIDFileLock {
+            writePIDFileUnlocked(pid, port: port, at: pidFileURL)
+        }
+    }
+
+    nonisolated static func writePIDFile(_ pid: pid_t?, port: UInt16? = nil, at url: URL) {
+        withPIDFileLock {
+            writePIDFileUnlocked(pid, port: port, at: url)
+        }
+    }
+
+    nonisolated private static func writePIDFileUnlocked(
+        _ pid: pid_t?,
+        port: UInt16?,
+        at url: URL
+    ) {
         guard let pid else {
             try? FileManager.default.removeItem(at: url)
             return
         }
         let text = port.map { "\(pid):\($0)" } ?? String(pid)
         try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// Drops the PID record only when it still names `pid`.
+    ///
+    /// `stop()` clears the record from a detached task after the process group
+    /// exits, which can take up to 3s. If the user hits Start inside that
+    /// window the new server has already written its own PID; an unconditional
+    /// delete would erase the live record, so the next launch could not adopt
+    /// or reap it and a second server would start on the same data directory.
+    nonisolated static func clearPIDFile(ifMatching pid: pid_t) {
+        clearPIDFile(ifMatching: pid, at: pidFileURL)
+    }
+
+    nonisolated static func clearPIDFile(ifMatching pid: pid_t, at url: URL) {
+        withPIDFileLock {
+            guard let record = readPIDRecord(at: url), record.pid == pid else { return }
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     /// Drops the PID record only when the process it names is gone.
@@ -1409,8 +1486,10 @@ final class ServerManager: ObservableObject {
     }
 
     nonisolated static func clearStalePIDRecord(at url: URL) {
-        if let record = readPIDRecord(at: url), isProcessAlive(record.pid) { return }
-        try? FileManager.default.removeItem(at: url)
+        withPIDFileLock {
+            if let record = readPIDRecord(at: url), isProcessAlive(record.pid) { return }
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     /// Terminates a server group left over from a previous run that never got
@@ -1418,11 +1497,12 @@ final class ServerManager: ObservableObject {
     /// the server running between launches.
     nonisolated static func reapOrphanedServer() {
         guard AppSettings.quitBehavior == .stopServer else { return }
-        guard let record = readPIDRecord() else {
-            writePIDFile(nil)
-            return
+        let record = withPIDFileLock { () -> ServerPIDRecord? in
+            let record = readPIDRecord(at: pidFileURL)
+            writePIDFileUnlocked(nil, port: nil, at: pidFileURL)
+            return record
         }
-        writePIDFile(nil)
+        guard let record else { return }
         let pid = record.pid
         guard kill(pid, 0) == 0 || errno == EPERM else { return }
         // Guard against pid reuse: only signal a process that is really the

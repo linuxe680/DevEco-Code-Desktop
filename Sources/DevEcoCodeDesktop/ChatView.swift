@@ -222,17 +222,24 @@ struct ChatView: View {
         // the workspace through.
         let root = server.projectDirectory.standardizedFileURL.path
         let rootPrefix = root.hasSuffix("/") ? root : root + "/"
+        var rejected = 0
         for url in urls {
             let path = url.standardizedFileURL.path
             if path == root || path.hasPrefix(rootPrefix) {
                 store.addFileAttachment(url: url)
             } else {
-                store.errorMessage = String(
-                    format: NSLocalizedString("Attachment must be inside the project directory: %@", comment: ""),
-                    server.projectDirectory.path
-                )
-                return
+                // Keep going: a multi-select where one file lives outside the
+                // project used to `return` on the first offender and silently
+                // drop every valid file after it. Attach what we can, then
+                // report the rejection once.
+                rejected += 1
             }
+        }
+        if rejected > 0 {
+            store.errorMessage = String(
+                format: NSLocalizedString("Attachment must be inside the project directory: %@", comment: ""),
+                server.projectDirectory.path
+            )
         }
     }
 
