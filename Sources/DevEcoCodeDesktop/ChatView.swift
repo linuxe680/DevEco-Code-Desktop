@@ -1267,8 +1267,9 @@ struct ChatView: View {
                 // Isolated in a subview so the full-transcript scan for the
                 // running tool happens on the activity bar's own schedule
                 // (store.messages changes / the 5s tick), not on every
-                // ChatView.body evaluation (which also fires each streamTick
-                // and each keystroke via store's @Published changes).
+                // ChatView.body evaluation (which also fires on each
+                // transcript mutation and each keystroke via the store's
+                // @Published changes).
                 ActivityStatusBar()
             }
 
@@ -1347,7 +1348,7 @@ struct ChatView: View {
                     }
                 }
                 .animation(.easeInOut(duration: 0.15), value: isNearBottom)
-                .onChange(of: store.streamTick) { _ in
+                .onChange(of: store.transcriptRevision) { _ in
                     guard isNearBottom, !transcriptFitsViewport, autoScroll,
                           searchQuery.isEmpty, let last = store.messages.last?.id else { return }
                     proxy.scrollTo(last, anchor: .bottom)

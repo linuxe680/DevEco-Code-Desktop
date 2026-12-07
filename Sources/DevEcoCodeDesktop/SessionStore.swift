@@ -631,9 +631,6 @@ final class SessionStore: ObservableObject {
             stashVariantForSelectedSession()
         }
     }
-    /// Bumped whenever the transcript mutates; drives follow-scroll in the chat view.
-    @Published private(set) var streamTick = 0
-
     private var api: APIClient?
     var apiForTools: APIClient? { api }
     /// The sidebar keeps its rows across a disconnect so the user can still
@@ -1022,6 +1019,19 @@ final class SessionStore: ObservableObject {
 
     private static let cacheSessionsKey = "cachedSessions"
     private static let cacheSelectedKey = "cachedSelectedSession"
+
+    deinit {
+        // `EventStream` and its URLSession retain each other (URLSession keeps
+        // its delegate), so a discarded store would otherwise leak the socket
+        // and delegate. The app-lifetime store also disconnects on quit; this
+        // is the safety net for tests and future multi-window stores.
+        let stream = eventStream
+        if Thread.isMainThread {
+            stream.disconnect()
+        } else {
+            DispatchQueue.main.async { stream.disconnect() }
+        }
+    }
 
     init() {
         // Show last known sessions immediately; the server refresh replaces
@@ -3272,6 +3282,10 @@ final class SessionStore: ObservableObject {
         // are waiting for an answer and permissions that are still queued.
         for request in pendingQuestions where request.sessionID == id {
             questionDrafts.removeValue(forKey: request.id)
+            // Mirror the permission branch: a refresh or a replayed
+            // `question.asked` frame must not put back a card whose run the
+            // user just stopped.
+            rememberDismissedQuestion(request.id)
         }
         pendingQuestions.removeAll { $0.sessionID == id }
         for request in pendingPermissions where request.sessionID == id {
@@ -4162,7 +4176,6 @@ final class SessionStore: ObservableObject {
             messages[index].info = info
         } else {
             messages.append(MessageRecord(info: info, parts: []))
-            streamTick += 1
         }
     }
 
@@ -4183,7 +4196,6 @@ final class SessionStore: ObservableObject {
                 )
             )
         }
-        streamTick += 1
     }
 
     /// Removes the inline failure once a newer turn starts producing output,
@@ -4334,7 +4346,6 @@ final class SessionStore: ObservableObject {
             if let id = selectedSessionID {
                 noteStreamActivity(for: id)
             }
-            streamTick += 1
         }
     }
 

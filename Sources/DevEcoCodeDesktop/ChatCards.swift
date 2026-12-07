@@ -180,12 +180,12 @@ enum ImageCache {
     /// every cached thumbnail also pinned the full base64 string in memory.
     /// A length-prefixed digest keeps the key a few bytes wide.
     ///
-    /// The digest covers only the head and tail windows plus the exact
+    /// The digest covers the head, middle and tail windows plus the exact
     /// length: `.task(id:)` calls this on every body evaluation, and walking
     /// all bytes of a multi-megabyte URL each frame was an O(N) main-thread
-    /// cost the digest was meant to remove. Two distinct payloads collide
-    /// only with identical length and identical head/tail bytes — which for
-    /// base64 image data means they are the same image.
+    /// cost the digest was meant to remove. Two distinct screenshots of the
+    /// same dimensions can share the PNG header and IEND trailer, so the
+    /// middle window is what keeps them from colliding.
     static func cacheKey(for urlString: String) -> NSString {
         let bytes = urlString.utf8
         let count = bytes.count
@@ -195,6 +195,9 @@ enum ImageCache {
             hash = hash &* 1_097_951_011
         }
         for byte in bytes.prefix(4_096) { mix(byte) }
+        if count > 8_192 {
+            for byte in bytes.dropFirst(count / 2).prefix(4_096) { mix(byte) }
+        }
         if count > 4_096 {
             for byte in bytes.suffix(4_096) { mix(byte) }
         }

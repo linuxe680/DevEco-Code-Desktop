@@ -1203,7 +1203,7 @@ enum APIError: LocalizedError {
 /// heuristic (status code first, then message keywords) because deveco
 /// forwards provider errors as free-form text.
 enum FailureKind: String, Equatable {
-    case auth, quota, modelUnavailable, network, server, aborted, unknown
+    case auth, quota, modelUnavailable, notFound, network, server, aborted, unknown
 
     static func classify(_ message: String, statusCode: Int? = nil) -> FailureKind {
         let text = message.lowercased()
@@ -1227,7 +1227,16 @@ enum FailureKind: String, Equatable {
             switch code {
             case 401, 403: return .auth
             case 402, 429: return .quota
-            case 404: return .modelUnavailable
+            case 404:
+                // A 404 can mean the selected model/provider disappeared, but
+                // it is also how a deleted session, permission or question
+                // answers. Only claim "model unavailable" when the body
+                // actually names a model/provider; otherwise the UI told the
+                // user to pick another model for a conversation that is gone.
+                if contains(["session", "permission", "question", "conversation"]) {
+                    return .notFound
+                }
+                return contains(["model", "provider"]) ? .modelUnavailable : .notFound
             case 500...599: return .server
             default: break
             }
@@ -1272,6 +1281,7 @@ enum FailureKind: String, Equatable {
         case .auth: return NSLocalizedString("Authentication problem", comment: "")
         case .quota: return NSLocalizedString("Quota or rate limit", comment: "")
         case .modelUnavailable: return NSLocalizedString("Model unavailable", comment: "")
+        case .notFound: return NSLocalizedString("Not found", comment: "")
         case .network: return NSLocalizedString("Network problem", comment: "")
         case .server: return NSLocalizedString("Server error", comment: "")
         case .aborted: return NSLocalizedString("Stopped", comment: "")
@@ -1288,6 +1298,8 @@ enum FailureKind: String, Equatable {
             return NSLocalizedString("Wait a moment and retry, or check the provider's balance and plan.", comment: "")
         case .modelUnavailable:
             return NSLocalizedString("Pick another model from the model menu — this one is not available.", comment: "")
+        case .notFound:
+            return NSLocalizedString("The conversation or request no longer exists on the server. Refresh and retry.", comment: "")
         case .network:
             return NSLocalizedString("Make sure the deveco server is running and your network is reachable.", comment: "")
         case .server:
@@ -1304,6 +1316,7 @@ enum FailureKind: String, Equatable {
         case .auth: return "key"
         case .quota: return "gauge"
         case .modelUnavailable: return "cpu"
+        case .notFound: return "questionmark.folder"
         case .network: return "wifi.exclamationmark"
         case .server: return "server.rack"
         case .aborted: return "stop.circle"

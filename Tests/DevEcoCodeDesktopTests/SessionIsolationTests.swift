@@ -225,7 +225,7 @@ final class SessionIsolationTests: XCTestCase {
 
     func testDeletedSelectedSessionDoesNotSurfaceRaw404() {
         let error = APIError.status(404, #"{"name":"NotFoundError","data":{"message":"Session not found"}}"#)
-        XCTAssertEqual(error.kind, .modelUnavailable)
+        XCTAssertEqual(error.kind, .notFound)
         XCTAssertTrue(error.localizedDescription.contains("404"))
     }
 

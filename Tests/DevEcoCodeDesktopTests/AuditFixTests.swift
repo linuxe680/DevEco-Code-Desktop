@@ -64,6 +64,20 @@ final class AuditFixTests: XCTestCase {
         XCTAssertNotEqual(a, b)
     }
 
+    /// Same length, same PNG header and same trailer — only the middle bytes
+    /// differ. The head/tail-only digest used to collide and show the wrong
+    /// screenshot from the cache.
+    func testImageCacheKeyDistinguishesMiddleBytes() {
+        let header = "data:image/png;base64,"
+        let head = String(repeating: "A", count: 10_000)
+        let tail = String(repeating: "B", count: 10_000)
+        let a = header + head + String(repeating: "C", count: 10_000) + tail
+        let b = header + head + String(repeating: "D", count: 10_000) + tail
+
+        XCTAssertEqual(a.count, b.count)
+        XCTAssertNotEqual(ImageCache.cacheKey(for: a), ImageCache.cacheKey(for: b))
+    }
+
     /// Cost must track the decoded bitmap, not the compressed source size: a
     /// PNG screenshot can be 10x smaller on disk than in memory.
     func testImageCacheCostUsesDecodedPixels() throws {

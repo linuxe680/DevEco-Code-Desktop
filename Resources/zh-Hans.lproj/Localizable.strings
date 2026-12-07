@@ -388,11 +388,13 @@
 "Authentication problem" = "鉴权问题";
 "Quota or rate limit" = "额度或限流";
 "Model unavailable" = "模型不可用";
+"Not found" = "未找到";
 "Network problem" = "网络问题";
 "Server error" = "服务端错误";
 "Check the provider's API key in Settings → Models." = "请在 设置 → Models 中检查供应商的 API Key。";
 "Wait a moment and retry, or check the provider's balance and plan." = "请稍后重试，或检查供应商的余额与套餐。";
 "Pick another model from the model menu — this one is not available." = "请从模型菜单换一个模型，当前模型不可用。";
+"The conversation or request no longer exists on the server. Refresh and retry." = "该会话或请求已不存在于服务端，请刷新后重试。";
 "Make sure the deveco server is running and your network is reachable." = "请确认 deveco 服务正在运行且网络可达。";
 "A provider or server hiccup — retrying usually fixes it." = "供应商或服务端抖动，重试通常可以恢复。";
 "If it keeps failing, copy the diagnostics from Settings → Server." = "若持续失败，请在 设置 → Server 中复制诊断信息。";

@@ -555,8 +555,8 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 ## 下一轮方向
 
 1. ~~`APIClient` 按端点设置超时~~ ✅ 第十二轮已完成（`compact`/`summarize` 120s，其余 30s）。
-2. ~~`EventStream` 大帧解码迁出主队列~~ ✅ 第十三轮已完成（串行 decodeQueue + generation 隔离）；显式 `shutdown()` 生命周期仍可评估。
-3. 拆分 `SessionStore` 的高频 composer 状态（`draft`/`streamTick`），进一步减少 `ChatView` body 重算。
+2. ~~`EventStream` 大帧解码迁出主队列~~ ✅ 第十三轮已完成（串行 decodeQueue + generation 隔离）；`SessionStore.deinit` 已在第十四轮补显式断开。
+3. 拆分 `SessionStore` 的高频 composer 状态（`draft`），进一步减少 `ChatView` body 重算；`streamTick` 已在第十四轮移除。
 4. ~~把 per-session 清理收敛为共享函数并用遍历断言防漏~~ ✅ 第十三轮已完成（`purgeRuntimeState(_:)` + `perSessionRuntimeKeysForTesting()`）。
 5. ~~补本地化值 lint~~ ✅ 第十三轮已完成；导出文件名边界回归可继续补。
 
@@ -574,3 +574,12 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 - **本地化 lint**：新增 `LocalizationLintTests`（4 条）：重复 key、en→zh 覆盖、zh 值等于 key（含白名单）、格式符漂移。
 - **导出文件名**：截断后再次剥离 `.md`，避免 200 字节上限恰好切在扩展名后产生 `.md.md`；新增 1 条回归。
 - **验证**：`swift build` 零警告，完整测试 **500/500** 通过，`plutil -lint` 两个 strings 文件通过，`git diff --check` 干净。
+
+# 第十四轮修复（2026-12-07）
+
+- **移除冗余发布**：删除 `@Published streamTick`，跟随滚动改用已有的 `transcriptRevision`，避免同一帧两次 `objectWillChange`；新增 2 条回归覆盖原地 delta 与新消息。
+- **生命周期**：`SessionStore.deinit` 显式断开 `EventStream`，打破 URLSession 与 delegate 的环引用；跨线程释放时投递到主队列。
+- **Abort 问题卡**：`performAbort` 清 pending question 时补记 tombstone，停止后刷新/重放不会复活问题卡；新增 1 条回归。
+- **错误分类**：404 按响应体区分 `.modelUnavailable` 与新增的 `.notFound`，会话/权限不存在时不再提示「换模型」；新增 1 条回归。
+- **图片缓存键**：`ImageCache.cacheKey` 增加中段窗口，避免同尺寸截图的 PNG 头/尾相同导致缓存碰撞；新增 1 条回归。
+- **验证**：`swift build` 零警告，完整测试 **505/505** 通过。

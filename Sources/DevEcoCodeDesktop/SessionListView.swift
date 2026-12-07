@@ -527,10 +527,10 @@ struct SidebarDerived {
 
 /// Memoizes `SidebarDerived`. SwiftUI re-evaluates the sidebar body on every
 /// `@Published` mutation in the store — a streaming reply bumps `messages`,
-/// `streamTick` and `activeSessionIDs` many times a second — and the derived
-/// lists only change when the session list, the pins, the sort order or the
-/// search query do. Keyed on exactly those inputs, so streaming churn costs a
-/// comparison instead of three filters, a sort and a regroup.
+/// `activeSessionIDs` and `transcriptRevision` many times a second — and the
+/// derived lists only change when the session list, the pins, the sort order
+/// or the search query do. Keyed on exactly those inputs, so streaming churn
+/// costs a comparison instead of three filters, a sort and a regroup.
 final class SidebarDerivedCache {
     private var cached = SidebarDerived()
     private var cachedRevision = Int.min

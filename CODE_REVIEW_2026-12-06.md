@@ -326,3 +326,28 @@
 - `SessionStore` composer 高频状态（`draft`/`streamTick`）拆分，进一步减少 `ChatView` body 重算。
 - `EventStream` 显式 `shutdown()` 生命周期（当前主路径已由 `disconnect()` 断开 delegate 环引用）。
 - 导出文件名其余边界可继续补（路径分隔符、换行、重复 `.md`、UTF-8 截断、截断后扩展名均已覆盖）。
+
+## 十二、第十四轮修复（2026-12-07）
+
+`swift build` 零警告，`swift test --disable-sandbox --filter '.*'` **505/505 通过**（第十三轮 500 + 本轮新增 5 条回归）。
+
+**移除冗余发布**
+- 删除 `@Published streamTick`：每次流式增量已经通过 `messages` 的 `@Published` 发布并递增 `transcriptRevision`，额外再发布一次 `streamTick` 会让 `ChatView` 在同一帧收到两次 `objectWillChange`。
+- `ChatView` 的跟随滚动改用 `.onChange(of: store.transcriptRevision)`，新增消息与原地文本增长都能触发；`SessionListView` 注释同步更新。
+- 新增 2 条回归：原地 delta 与新消息追加都必须推进 `transcriptRevision`。
+
+**生命周期**
+- `SessionStore.deinit` 显式 `eventStream.disconnect()`：URLSession 强引用 delegate，丢弃 store 时若不主动断开，socket 与 delegate 会互相持有；主线程直接断开，其他线程投递到主队列，避免与 delegate 回调并发。
+
+**Abort 与问题卡**
+- `performAbort` 清 pending question 时补记 tombstone（此前只有 permission 分支记）：刷新或重放的 `question.asked` 不会把用户刚停止的那一轮问题卡重新弹回。
+
+**错误分类**
+- 404 不再一律归为 `.modelUnavailable`：只有响应体确实提到 model/provider 时才提示换模型；会话/权限/问题不存在时新增 `.notFound`，提示「刷新后重试」，不再误导用户去换模型。
+
+**图片缓存键**
+- `ImageCache.cacheKey` 从「首 4KB + 尾 4KB + 长度」增加中段 4KB 窗口：同尺寸截图的 PNG 头与 IEND 尾通常相同，只看首尾会在同长度时碰撞并显示错误图片；仍保持 O(1) 主线程开销。
+
+**仍留作下一轮**
+- `draft` 仍由 `SessionStore` 直接发布，每次键入会让 `ChatView.body` 重算；拆分 composer 状态仍是下一项结构性优化。
+- `EventStream` 已有显式 `disconnect()` 与 `SessionStore.deinit` 兜底，可评估是否再暴露独立 `shutdown()` 名称。
