@@ -133,6 +133,7 @@ struct DevEcoCodeDesktopApp: App {
     @StateObject private var tooling = ToolingStore()
 
     init() {
+        Performance.signposter.emitEvent("App.started")
         AppSettings.registerDefaults()
         AppSettings.applyLanguageOverride()
         AppSettings.applyAppearanceOverride()

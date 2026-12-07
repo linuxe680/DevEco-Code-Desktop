@@ -361,6 +361,7 @@ final class EventStream: NSObject, URLSessionDataDelegate {
             return
         }
         consecutiveDecodeFailures = 0
+        Performance.signposter.emitEvent("SSE.frame.decoded", "type=\(event.type)")
         if deliverSynchronously {
             onEvent?(event)
         } else {

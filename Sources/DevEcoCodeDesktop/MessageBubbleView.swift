@@ -771,6 +771,11 @@ final class StreamingReveal: ObservableObject {
     private static let minInterval = 0.024
 
     func update(target newTarget: String, isStreaming newStreaming: Bool) {
+        let signpost = Performance.signposter.beginInterval(
+            "StreamingReveal.update",
+            "targetChars=\(newTarget.count) streaming=\(newStreaming)"
+        )
+        defer { Performance.signposter.endInterval("StreamingReveal.update", signpost) }
         if newStreaming {
             if !activated {
                 activated = true
@@ -842,9 +847,13 @@ final class StreamingReveal: ObservableObject {
     private func advance(_ step: Int) {
         let next = min(step, characters.count - displayedCount)
         guard next > 0 else { return }
+        let wasEmpty = displayedCount == 0
         let end = displayedCount + next
         text.append(contentsOf: characters[displayedCount..<end])
         displayedCount = end
+        if wasEmpty {
+            Performance.signposter.emitEvent("StreamingReveal.firstText")
+        }
     }
 
     private func scheduleTick(after delay: TimeInterval) {

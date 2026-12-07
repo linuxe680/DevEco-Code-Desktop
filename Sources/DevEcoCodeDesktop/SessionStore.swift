@@ -600,12 +600,13 @@ final class SessionStore: ObservableObject {
     /// distinguish a real external replacement from a stale SwiftUI render
     /// of user typing. A UUID avoids the wraparound hazard of an Int counter.
     @Published private(set) var draftToken = UUID()
-    @Published var draft = "" {
-        didSet {
-            guard oldValue != draft, let id = selectedSessionID else { return }
-            draftsBySession[id] = draft
-            scheduleDraftPersist()
-        }
+    /// The draft lives in its own observable object so a keystroke does not
+    /// invalidate every view observing the session store. This passthrough
+    /// keeps the existing store API (send, history, tests) unchanged.
+    let composer = ComposerModel()
+    var draft: String {
+        get { composer.draft }
+        set { composer.draft = newValue }
     }
 
     func bumpDraftToken() { draftToken = UUID() }
@@ -1034,6 +1035,9 @@ final class SessionStore: ObservableObject {
     }
 
     init() {
+        composer.onChange = { [weak self] text in
+            self?.draftDidChange(text)
+        }
         // Show last known sessions immediately; the server refresh replaces
         // them once connected.
         if let data = UserDefaults.standard.data(forKey: Self.cacheSessionsKey),
@@ -1578,6 +1582,12 @@ final class SessionStore: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.persistDrafts()
         }
+    }
+
+    private func draftDidChange(_ text: String) {
+        guard let id = selectedSessionID else { return }
+        draftsBySession[id] = text
+        scheduleDraftPersist()
     }
 
     /// Flushes pending draft text before the process exits.
@@ -3754,6 +3764,7 @@ final class SessionStore: ObservableObject {
 
     /// Routes one server event. Internal so tests can drive the pipeline.
     func handle(_ event: DevEvent) {
+        Performance.signposter.emitEvent("SSE.frame.handled", "type=\(event.type)")
         // A session deleted locally may still have events in flight (its run
         // was active, or another client deleted it). Replaying them would
         // recreate per-session state — unread badges, completion
@@ -4319,6 +4330,7 @@ final class SessionStore: ObservableObject {
             }
         }
         var mutated = false
+        var mutatedParts = 0
         var unresolved: [DeltaKey: String] = [:]
         for (key, delta) in pendingDeltaByKey {
             if let location = partLocations[key] {
@@ -4326,6 +4338,7 @@ final class SessionStore: ObservableObject {
                     (messages[location.message].parts[location.part].text ?? "") + delta
                 pendingDeltaAttemptsByKey.removeValue(forKey: key)
                 mutated = true
+                mutatedParts += 1
             } else {
                 // The part hasn't been created yet; keep its deltas buffered
                 // for a few flush cycles. A delta whose part never appears
@@ -4343,6 +4356,10 @@ final class SessionStore: ObservableObject {
         pendingDeltaByKey = unresolved
         lastDeltaFlush = Date()
         if mutated {
+            Performance.signposter.emitEvent(
+                "Transcript.deltaFlushed",
+                "parts=\(mutatedParts) unresolved=\(unresolved.count)"
+            )
             if let id = selectedSessionID {
                 noteStreamActivity(for: id)
             }

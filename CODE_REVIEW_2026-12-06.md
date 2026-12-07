@@ -351,3 +351,25 @@
 **仍留作下一轮**
 - `draft` 仍由 `SessionStore` 直接发布，每次键入会让 `ChatView.body` 重算；拆分 composer 状态仍是下一项结构性优化。
 - `EventStream` 已有显式 `disconnect()` 与 `SessionStore.deinit` 兜底，可评估是否再暴露独立 `shutdown()` 名称。
+
+## 十三、第十五轮优化（2026-12-07）
+
+`swift build` 零警告，`swift test --disable-sandbox --filter '.*'` **507/507 通过**（第十四轮 505 + 本轮新增 2 条）。
+
+**可观测性**
+- `Log.swift` 新增 `Performance.signposter`（subsystem `com.local.deveco-codesktop`，category `performance`）。
+- 埋点：`App.started`、`Composer.ready`、`ChatView.body`、`TranscriptRows.rows`、`StreamingReveal.update`、`StreamingReveal.firstText`、`SSE.frame.decoded`、`SSE.frame.handled`、`Transcript.deltaFlushed`。
+- 10 次启动到 `Composer.ready`：拆 draft 前 p50 308.7 / p75 320.2 / p95 548.1ms，拆后 p50 305.0 / p75 312.2 / p95 503.7ms；两轮首发均为安装后冷启动，其余 9 发稳定在 256–329ms。结论是没有可测回退，不能宣称提速。
+
+**拆分 draft**
+- 新增 `ComposerModel` 持有 draft；`SessionStore.draft` 改为计算属性透传，`draftsBySession` 与 400ms debounce 不变。
+- `ChatView` 不再在 body 读取 draft：`ComposerInput`、`ComposerPalette`、`ComposerSendButton` 各自观察 composer；`inputHeight` 下沉到 `ComposerInput`，避免文本高度回写父级 `@State`。
+- 补全面板模型用 `@State` 持有引用而非 `@StateObject`：后者会让模型每次发布反向失效 `ChatView`，实测会把 12 次按键放大成 12 次 body 重算。
+- `ComposerIsolationTests` 钉住：键入时 `SessionStore.objectWillChange` 发布 0 次，`ComposerModel` 发布 1 次；用户输入不推进 `draftToken`。
+
+**菜单栏**
+- `MenuBarIcon` 改为 `terminal` SF Symbol + `isTemplate = true`，跟随系统明暗与强调色；不再使用 18pt 彩色 squircle。
+
+**仍留作下一轮**
+- 逐键/流式/切换会话的 GUI A/B/A/B 配对；本轮只完成启动项。
+- `file.edited` / `workspace.status` 消费、内存压力清缓存、View 层组合测试、分发公证与多窗口定位。

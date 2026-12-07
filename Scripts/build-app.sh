@@ -75,9 +75,6 @@ COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 /usr/libexec/PlistBuddy -c "Add :DevEcoGitCommit string $COMMIT" "$APP/Contents/Info.plist" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :DevEcoGitCommit $COMMIT" "$APP/Contents/Info.plist"
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
-# 菜单栏模板图（单色蛇形剪影，isTemplate 由系统着色）；1x/2x 一并打包。
-cp "$ROOT/Resources/MenuBarIcon.png" "$APP/Contents/Resources/"
-cp "$ROOT/Resources/MenuBarIcon@2x.png" "$APP/Contents/Resources/"
 cp -R "$ROOT/Resources/zh-Hans.lproj" "$APP/Contents/Resources/"
 cp -R "$ROOT/Resources/en.lproj" "$APP/Contents/Resources/"
 

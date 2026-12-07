@@ -40,22 +40,15 @@ struct ChatView: View {
     /// (Kept as a standalone helper the activity bar subview calls; ChatView's
     /// own body no longer scans the whole transcript every frame.)
 
-    private var canSend: Bool {
-        (!store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !store.attachments.isEmpty)
-            && store.selectedSessionID != nil
-            && store.isConnected
-            && !store.isSelectedSessionVanished
-    }
-
     @State private var historyIndex: Int?
     @State private var draftBeforeHistory = ""
-    @State private var inputHeight: CGFloat = 52
-    @State private var paletteIndex = 0
+    /// Mention/slash popup state lives in its own object so the debounced file
+    /// lookup and index resets do not rebuild the transcript.
+    /// `@State`, not `@StateObject`: the palette view observes this object,
+    /// while ChatView only needs a stable reference for key handling. Using
+    /// @StateObject here made every palette publish invalidate ChatView.
+    @State private var paletteModel = ComposerPaletteModel()
     @State private var focusTrigger = 0
-    @State private var mentionResults: [FsEntry] = []
-    @State private var mentionIndex = 0
-    @State private var mentionDebounce: Task<Void, Never>?
     @State private var searchQuery = ""
     @State private var searchMatchIndex = 0
     @State private var searchJumpTick = 0
@@ -67,9 +60,10 @@ struct ChatView: View {
     @State private var modelQuery = ""
     @State private var modelSection = "all"
     @FocusState private var modelSearchFocused: Bool
-    /// Set on send so the next clear-draft render cannot refocus the input
-    /// and steal focus from the transcript while the agent starts working.
-    @State private var suppressFocusOnce = false
+    /// Emits the launch-to-composer marker exactly once per process so a GUI
+    /// baseline can measure from `App.started` without counting session
+    /// switches or window recreations.
+    @State private var didAnnounceComposerReady = false
 
     private func applyCompletion(_ command: DevCommand) {
         let oldDraft = store.draft
@@ -94,37 +88,12 @@ struct ChatView: View {
         return String(last.dropFirst())
     }
 
-    private var mentionMatches: [FsEntry] {
-        mentionToken == nil ? [] : mentionResults
-    }
-
-    private func updateMentionResults() {
-        mentionDebounce?.cancel()
-        guard let query = mentionToken else {
-            mentionResults = []
-            return
-        }
-        // Debounced: one fs/find per 180ms pause instead of per keystroke.
-        // Empty query ("@" alone) also fetches, so the picker appears at once.
-        // Invalidate results immediately on a new token so Enter/Tab during
-        // the debounce cannot complete against stale matches.
-        mentionResults = []
-        let token = query
-        mentionDebounce = Task { [weak store] in
-            try? await Task.sleep(nanoseconds: 180_000_000)
-            guard !Task.isCancelled, let store else { return }
-            let results = await store.findFiles(query: token)
-            guard (mentionToken ?? "") == token, !Task.isCancelled else { return }
-            mentionResults = Array(results.prefix(8))
-        }
-    }
-
     private func attachMention(_ entry: FsEntry) {
         if let token = mentionToken, let range = store.draft.range(of: "@" + token, options: .backwards) {
             store.draft.removeSubrange(range)
             store.bumpDraftToken()
         }
-        mentionResults = []
+        paletteModel.reset()
         // `fs/find` can report either a project-relative or an absolute path;
         // `appendingPathComponent` would nest an absolute one under the
         // project folder and attach a file that does not exist.
@@ -136,34 +105,37 @@ struct ChatView: View {
     }
 
     private func handlePaletteUp() -> Bool {
-        if !mentionMatches.isEmpty {
-            mentionIndex = (mentionIndex - 1 + mentionMatches.count) % mentionMatches.count
+        let mentions = paletteModel.mentionMatches(draft: store.draft)
+        if !mentions.isEmpty {
+            paletteModel.mentionIndex = (paletteModel.mentionIndex - 1 + mentions.count) % mentions.count
             return true
         }
         guard !commandMatches.isEmpty else { return false }
-        paletteIndex = (paletteIndex - 1 + commandMatches.count) % commandMatches.count
+        paletteModel.paletteIndex = (paletteModel.paletteIndex - 1 + commandMatches.count) % commandMatches.count
         return true
     }
 
     private func handlePaletteDown() -> Bool {
-        if !mentionMatches.isEmpty {
-            mentionIndex = (mentionIndex + 1) % mentionMatches.count
+        let mentions = paletteModel.mentionMatches(draft: store.draft)
+        if !mentions.isEmpty {
+            paletteModel.mentionIndex = (paletteModel.mentionIndex + 1) % mentions.count
             return true
         }
         guard !commandMatches.isEmpty else { return false }
-        paletteIndex = (paletteIndex + 1) % commandMatches.count
+        paletteModel.paletteIndex = (paletteModel.paletteIndex + 1) % commandMatches.count
         return true
     }
 
     private func handlePaletteTab() -> Bool {
-        if !mentionMatches.isEmpty {
-            let index = min(mentionIndex, mentionMatches.count - 1)
-            attachMention(mentionMatches[index])
+        let mentions = paletteModel.mentionMatches(draft: store.draft)
+        if !mentions.isEmpty {
+            let index = min(paletteModel.mentionIndex, mentions.count - 1)
+            attachMention(mentions[index])
             return true
         }
         guard store.draft.hasPrefix("/"), !store.draft.contains(" "),
               !commandMatches.isEmpty else { return false }
-        let index = min(paletteIndex, commandMatches.count - 1)
+        let index = min(paletteModel.paletteIndex, commandMatches.count - 1)
         applyCompletion(commandMatches[index])
         return true
     }
@@ -172,13 +144,14 @@ struct ChatView: View {
     /// instead of sending. "@" always completes; "/" only completes while no
     /// arguments are typed yet, so "/cmd args" still sends normally.
     private func handlePaletteReturn() -> Bool {
-        if !mentionMatches.isEmpty {
-            let index = min(mentionIndex, mentionMatches.count - 1)
-            attachMention(mentionMatches[index])
+        let mentions = paletteModel.mentionMatches(draft: store.draft)
+        if !mentions.isEmpty {
+            let index = min(paletteModel.mentionIndex, mentions.count - 1)
+            attachMention(mentions[index])
             return true
         }
         if store.draft.hasPrefix("/"), !store.draft.contains(" "), !commandMatches.isEmpty {
-            let index = min(paletteIndex, commandMatches.count - 1)
+            let index = min(paletteModel.paletteIndex, commandMatches.count - 1)
             applyCompletion(commandMatches[index])
             return true
         }
@@ -195,14 +168,14 @@ struct ChatView: View {
             showModelPicker = false
             return
         }
-        if !mentionMatches.isEmpty {
+        if !paletteModel.mentionMatches(draft: store.draft).isEmpty {
             // Drop the trailing "@query" token so the popup stays closed.
             if let token = mentionToken,
                let range = store.draft.range(of: "@" + token, options: .backwards) {
                 store.draft.removeSubrange(range)
                 store.bumpDraftToken()
             }
-            mentionResults = []
+            paletteModel.reset()
             return
         }
         if store.isSending {
@@ -301,7 +274,9 @@ struct ChatView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let signpost = Performance.signposter.beginInterval("ChatView.body")
+        defer { Performance.signposter.endInterval("ChatView.body", signpost) }
+        return VStack(spacing: 0) {
             chatTopBar
             if store.selectedSessionID == nil {
                 emptyState
@@ -1147,40 +1122,6 @@ struct ChatView: View {
         .help(store.accessMode.help)
     }
 
-    private var composerSendButton: some View {
-        Button {
-            if store.isSending {
-                store.abort()
-            } else {
-                store.send()
-            }
-        } label: {
-            Image(systemName: store.isSending ? "stop.fill" : "arrow.up")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(
-                    store.isSending
-                        ? Color.white
-                        : Color(nsColor: .textBackgroundColor)
-                )
-                .frame(width: 28, height: 28)
-                .background(
-                    Circle().fill(
-                        store.isSending
-                            ? Color.red.opacity(0.9)
-                            : Color.primary.opacity(canSend ? 1 : 0.32)
-                    )
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .padding(.leading, 8)
-        .keyboardShortcut(.return, modifiers: .command)
-        .disabled(!canSend && !store.isSending)
-        .help(store.isSending
-              ? NSLocalizedString("Stop generating", comment: "")
-              : NSLocalizedString("Send message", comment: ""))
-    }
-
     /// Floating pill shown while the user is reading history: jumps back to
     /// the tail and resumes stream following.
     private func backToLatestButton(_ proxy: ScrollViewProxy) -> some View {
@@ -1548,19 +1489,12 @@ struct ChatView: View {
             }
 
             VStack(spacing: 8) {
-                if mentionToken != nil {
-                    FileMentionView(
-                        results: mentionMatches,
-                        query: mentionToken ?? "",
-                        selectedIndex: mentionIndex
-                    ) { entry in
-                        attachMention(entry)
-                    }
-                } else if !commandMatches.isEmpty {
-                    CommandPaletteView(commands: commandMatches, selectedIndex: paletteIndex) { command in
-                        applyCompletion(command)
-                    }
-                }
+                ComposerPalette(
+                    composer: store.composer,
+                    model: paletteModel,
+                    onAttachMention: attachMention,
+                    onApplyCompletion: applyCompletion
+                )
                 if let warning = contextWarning {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -1643,25 +1577,22 @@ struct ChatView: View {
                         }
                     }
 
-                    ChatInput(text: $store.draft, enterSends: sendOnEnter,
-                              fontSize: chatFontSize,
-                              focusTrigger: focusTrigger,
-                              draftToken: store.draftToken,
-                              placeholder: NSLocalizedString("Write a message…", comment: ""),
-                              onHistoryUp: historyUp, onHistoryDown: historyDown,
-                              onArrowUp: handlePaletteUp, onArrowDown: handlePaletteDown,
-                              onTab: handlePaletteTab,
-                              onReturn: handlePaletteReturn,
-                              onPasteImage: { data in store.addImageAttachment(data: data) },
-                              onPasteFileURLs: { urls in addPastedFiles(urls) },
-                              onDragHover: { dragHover = $0 },
-                              onEscape: handleEscape,
-                              onContentHeight: { inputHeight = $0 },
-                              onSend: {
-                                  suppressFocusOnce = true
-                                  return store.send()
-                              })
-                        .frame(height: inputHeight)
+                    ComposerInput(composer: store.composer, enterSends: sendOnEnter,
+                                  fontSize: chatFontSize,
+                                  focusTrigger: focusTrigger,
+                                  draftToken: store.draftToken,
+                                  placeholder: NSLocalizedString("Write a message…", comment: ""),
+                                  onHistoryUp: historyUp, onHistoryDown: historyDown,
+                                  onArrowUp: handlePaletteUp, onArrowDown: handlePaletteDown,
+                                  onTab: handlePaletteTab,
+                                  onReturn: handlePaletteReturn,
+                                  onPasteImage: { data in store.addImageAttachment(data: data) },
+                                  onPasteFileURLs: { urls in addPastedFiles(urls) },
+                                  onDragHover: { dragHover = $0 },
+                                  onEscape: handleEscape,
+                                  onSend: {
+                                      store.send()
+                                  })
                         .padding(.horizontal, 12)
                         .padding(.top, 7)
 
@@ -1689,7 +1620,7 @@ struct ChatView: View {
                         if !effortVariants.isEmpty {
                             composerEffortMenu
                         }
-                        composerSendButton
+                        ComposerSendButton(composer: store.composer)
                     }
                     .padding(.leading, 12)
                     .padding(.trailing, 9)
@@ -1708,6 +1639,12 @@ struct ChatView: View {
                 .padding(.horizontal, 24)
                 .padding(.top, 8)
                 .padding(.bottom, 16)
+                .onAppear {
+                    if !didAnnounceComposerReady {
+                        didAnnounceComposerReady = true
+                        Performance.signposter.emitEvent("Composer.ready")
+                    }
+                }
                 .help(sendOnEnter
                       ? NSLocalizedString("Enter sends · Shift+Enter newline · ⌘⏎ sends · / for commands", comment: "")
                       : NSLocalizedString("⌘⏎ sends · / for commands", comment: ""))
@@ -1716,20 +1653,10 @@ struct ChatView: View {
         .onPreferenceChange(QueuedStripHeightKey.self) { height in
             queuedStripHeight = height
         }
-        .onChange(of: store.draft) { _ in
-            paletteIndex = 0
-            mentionIndex = 0
-            updateMentionResults()
-            if suppressFocusOnce {
-                suppressFocusOnce = false
-            } else if !store.isSending {
-                focusTrigger += 1
-            }
-        }
         .onChange(of: store.composerFocusToken) { _ in
             // Edit & resend can refill the composer with text identical to
-            // what was already typed. `draft` then does not change and the
-            // observer above never fires, leaving focus wherever it was.
+            // what was already typed. `draft` then does not change, leaving
+            // focus wherever it was.
             if !store.isSending { focusTrigger += 1 }
         }
         .onChange(of: store.selectedSessionID) { _ in
@@ -1747,10 +1674,7 @@ struct ChatView: View {
             showModelPicker = false
             modelQuery = ""
             modelSection = "all"
-            mentionResults = []
-            mentionIndex = 0
-            mentionDebounce?.cancel()
-            paletteIndex = 0
+            paletteModel.reset()
             historyIndex = nil
             draftBeforeHistory = ""
             focusTrigger += 1

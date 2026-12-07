@@ -556,7 +556,7 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 
 1. ~~`APIClient` 按端点设置超时~~ ✅ 第十二轮已完成（`compact`/`summarize` 120s，其余 30s）。
 2. ~~`EventStream` 大帧解码迁出主队列~~ ✅ 第十三轮已完成（串行 decodeQueue + generation 隔离）；`SessionStore.deinit` 已在第十四轮补显式断开。
-3. 拆分 `SessionStore` 的高频 composer 状态（`draft`），进一步减少 `ChatView` body 重算；`streamTick` 已在第十四轮移除。
+3. ~~拆分 `SessionStore` 的高频 composer 状态（`draft`），进一步减少 `ChatView` body 重算~~ ✅ 第十五轮已完成（`ComposerModel` + 输入/补全/发送三处隔离）；`streamTick` 已在第十四轮移除。
 4. ~~把 per-session 清理收敛为共享函数并用遍历断言防漏~~ ✅ 第十三轮已完成（`purgeRuntimeState(_:)` + `perSessionRuntimeKeysForTesting()`）。
 5. ~~补本地化值 lint~~ ✅ 第十三轮已完成；导出文件名边界回归可继续补。
 
@@ -583,3 +583,18 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 - **错误分类**：404 按响应体区分 `.modelUnavailable` 与新增的 `.notFound`，会话/权限不存在时不再提示「换模型」；新增 1 条回归。
 - **图片缓存键**：`ImageCache.cacheKey` 增加中段窗口，避免同尺寸截图的 PNG 头/尾相同导致缓存碰撞；新增 1 条回归。
 - **验证**：`swift build` 零警告，完整测试 **505/505** 通过。
+
+# 第十五轮优化（2026-12-07）
+
+- **GUI 度量口径**：新增 `Performance.signposter` 与 `App.started`、`Composer.ready`、`ChatView.body`、`TranscriptRows.rows`、`StreamingReveal.update/firstText`、`SSE.frame.decoded/handled`、`Transcript.deltaFlushed` 埋点；完成 10 次启动到可输入的 p50/p75/p95 采样（见 `perf/基线.md`）。
+- **拆分 draft**：新增 `ComposerModel`，`SessionStore.draft` 改为透传；`ChatView` 不再在 body 读取 draft，输入框、补全面板、发送按钮分别观察 composer。`inputHeight` 下沉到 `ComposerInput`；补全模型用 `@State` 持有引用，避免其发布反向失效 ChatView。
+- **确定性护栏**：新增 `ComposerIsolationTests`（2 条）：键入时 `SessionStore.objectWillChange` 发布 0 次；用户输入不推进 `draftToken`。
+- **菜单栏**：`MenuBarIcon` 从彩色 `AppIcon` 改为 `terminal` SF Symbol，并设 `isTemplate = true`，由系统按明暗菜单栏着色；已删除的模板 PNG 与生成脚本不再恢复。
+- **验证**：`swift build` 零警告，完整测试 **507/507** 通过，`plutil -lint` 两个 strings 文件通过，`git diff --check` 干净。
+
+## 下一轮方向
+
+1. 消费 `file.edited` / `workspace.status`：Review 面板随 agent 改文件实时刷新，侧栏显示本轮改动文件数。
+2. 内存压力收口：挂 `DispatchSourceMemoryPressure`，系统吃紧时主动清 Markdown/高亮/图片缓存。
+3. View 层测试盲区：给「发送→清空→token 前进」「队列 chip 移除」「候选 Enter 补全」补组合用例。
+4. 分发与多窗口明确取舍：公证或文档说明；单窗口定位或按窗口路由会话，二选一。

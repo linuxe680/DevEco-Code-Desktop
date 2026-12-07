@@ -116,6 +116,11 @@ final class TranscriptRowCache {
     ///   and model-change notices are omitted, matching the previous
     ///   search-mode rendering.
     func rows(for messages: [MessageRecord], revision: Int, decorations: Bool = true) -> [MessageRow] {
+        let signpost = Performance.signposter.beginInterval(
+            "TranscriptRows.rows",
+            "messages=\(messages.count) decorations=\(decorations)"
+        )
+        defer { Performance.signposter.endInterval("TranscriptRows.rows", signpost) }
         guard decorations else {
             // Search results are a filtered subset of the transcript, so they
             // can share neither the checkpoint nor the revision memo: two
