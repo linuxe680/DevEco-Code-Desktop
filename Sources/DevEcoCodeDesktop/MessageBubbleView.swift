@@ -12,6 +12,8 @@ struct MessageBubble: View, Equatable {
     var groupedTools: [Part]? = nil
     var suppressInlineTools: Bool = false
     var isLastMessage: Bool = false
+    /// First assistant row of a run — draws the avatar + name header.
+    var isTurnStart: Bool = false
 
     /// These were previously read straight off `@EnvironmentObject store` /
     /// `providers` inside the bubble body. That observed EVERY `@Published`
@@ -45,6 +47,7 @@ struct MessageBubble: View, Equatable {
             && lhs.groupedTools == rhs.groupedTools
             && lhs.suppressInlineTools == rhs.suppressInlineTools
             && lhs.isLastMessage == rhs.isLastMessage
+            && lhs.isTurnStart == rhs.isTurnStart
             && lhs.isSending == rhs.isSending
             && lhs.resolvedModelName == rhs.resolvedModelName
             && lhs.toolCardContext == rhs.toolCardContext
@@ -314,6 +317,33 @@ struct MessageBubble: View, Equatable {
         }
     }
 
+    /// Assistant identity mark: a small brand tile plus the product name,
+    /// drawn once at the start of a run. Without it the assistant's prose had
+    /// no visible author while the user's turns were bubble-wrapped, which
+    /// read as an unlabelled wall of text.
+    private var assistantIdentity: some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Theme.brandPurple, Theme.brandPurple.opacity(0.72)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(width: 22, height: 22)
+                .overlay(
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                )
+            Text(NSLocalizedString("DevEco Code", comment: "assistant identity name"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+        }
+        .padding(.bottom, 6)
+    }
+
     private var userMessage: some View {
         HStack(alignment: .top, spacing: 8) {
             Spacer(minLength: 80)
@@ -352,17 +382,21 @@ struct MessageBubble: View, Equatable {
         }
         .font(.system(size: ChatTypography.body(chatFontSize)))
         .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .foregroundStyle(Theme.userBubbleText)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Theme.hairline)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.userBubbleStroke)
         )
     }
 
     private func assistantMessage(renderable: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
+            if isTurnStart {
+                assistantIdentity
+            }
             VStack(alignment: .leading, spacing: 8) {
                 if let aggregatedThinking, !aggregatedThinking.isEmpty {
                     ThinkingPanel(text: aggregatedThinking)
@@ -939,19 +973,40 @@ private struct ThinkingPanel: View {
     }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            Text(text)
-                .font(.system(size: ChatTypography.meta(chatFontSize)))
-                .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .padding(.top, 2)
-        } label: {
-            // DisclosureGroup draws its own chevron; adding one here
-            // rendered a doubled arrow.
-            Text(NSLocalizedString("Thinking", comment: ""))
-                .font(.system(size: ChatTypography.micro(chatFontSize), weight: .medium))
-                .foregroundStyle(.quaternary)
+        VStack(alignment: .leading, spacing: expanded ? 6 : 0) {
+            // A plain disclosure row instead of `DisclosureGroup`: the system
+            // control draws its own chevron, indent and padding, which made
+            // the reasoning row sit visually apart from the tool row above it.
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "brain")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    Text(NSLocalizedString("Thinking", comment: ""))
+                        .font(.system(size: ChatTypography.micro(chatFontSize), weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.quaternary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                Text(text)
+                    .font(.system(size: ChatTypography.meta(chatFontSize)))
+                    .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .padding(.leading, 17)
+                    .padding(.bottom, 2)
+            }
         }
     }
 }
@@ -980,25 +1035,27 @@ private struct ToolRunPanel: View {
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: isRunning ? "gearshape.2" : "list.bullet.rectangle")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Image(systemName: isRunning ? "gearshape.2" : "terminal")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tertiary)
                     Text(summary)
                         .font(.system(size: ChatTypography.micro(chatFontSize), weight: .medium))
                         .foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
                     if isRunning {
                         ProgressView()
                             .controlSize(.mini)
                     }
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.quaternary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                // No card background: a filled row competed with the answer
+                // itself. The transcript reads as one column with quiet,
+                // clickable affordances in between.
+                .padding(.vertical, 4)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1009,6 +1066,7 @@ private struct ToolRunPanel: View {
                         ToolCardView(part: part, context: context)
                     }
                 }
+                .padding(.top, 2)
             }
         }
     }

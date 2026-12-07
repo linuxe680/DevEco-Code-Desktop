@@ -40,8 +40,16 @@ enum Theme {
     static let refinedSurfaceStroke = Color.secondary.opacity(0.18)
     static let refinedDangerStroke = Color.red.opacity(0.45)
     static let composerShadow = Color.black.opacity(0.08)
-    // Use a neutral, low-saturation bubble; Codex keeps the transcript calm.
-    static let userBubble = adaptive(light: 0xF2F2F2, dark: 0x232323)
+    // Use the brand accent for outgoing turns: a purple bubble separates the
+    // user's own words from the neutral assistant prose at a glance, instead
+    // of the two reading as one continuous column.
+    static let userBubble = adaptive(light: 0xEFE7FC, dark: 0x38285A)
+    static let userBubbleStroke = adaptive(light: 0xD9C9F6, dark: 0x4B3773)
+    static let userBubbleText = adaptive(light: 0x2B1A4A, dark: 0xF0EAFF)
+    /// Brand purple used by the assistant identity mark and accent surfaces.
+    /// Kept dark enough that the white glyph on the tile stays legible in
+    /// both appearances.
+    static let brandPurple = adaptive(light: 0x7B4FD0, dark: 0x8B5CE0)
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         let lightColor = NSColor(srgbRed: CGFloat((light >> 16) & 0xFF) / 255,
@@ -184,7 +192,9 @@ enum ChatTypography {
     }
 
     static func lineSpacing(_ value: Double) -> CGFloat {
-        max(2, body(value) * 0.28)
+        // 0.28 read cramped next to the reference layout; the transcript now
+        // breathes without pushing long answers off the fold.
+        max(3, body(value) * 0.38)
     }
 
     static func refinedDetail(_ value: Double) -> CGFloat {

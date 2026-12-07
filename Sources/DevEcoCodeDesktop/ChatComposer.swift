@@ -191,7 +191,7 @@ struct ChatInput: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let coordinator = context.coordinator
         let textView = ChatTextView.make(
-            frame: NSRect(x: 0, y: 0, width: 480, height: 52)
+            frame: NSRect(x: 0, y: 0, width: 480, height: ComposerHeightPolicy.minVisible)
         )
         textView.string = text
         coordinator.lastSyncedToken = draftToken
@@ -208,7 +208,7 @@ struct ChatInput: NSViewRepresentable {
             width: 480,
             height: CGFloat.greatestFiniteMagnitude
         )
-        textView.minSize = NSSize(width: 0, height: 52)
+        textView.minSize = NSSize(width: 0, height: ComposerHeightPolicy.minVisible)
         textView.maxSize = NSSize(
             width: CGFloat.greatestFiniteMagnitude,
             height: CGFloat.greatestFiniteMagnitude
@@ -324,6 +324,35 @@ struct ChatInput: NSViewRepresentable {
     }
 }
 
+/// Height policy for the composer text view.
+///
+/// The text view has to be as tall as its content for the enclosing
+/// `NSScrollView` to scroll at all, while the composer on screen must stop
+/// growing at some point. Keeping the two numbers in one place makes the
+/// split explicit and testable without an `NSTextView`.
+enum ComposerHeightPolicy {
+    /// Collapsed height of a single-line composer.
+    static let minVisible: CGFloat = 52
+    /// Height at which the composer stops growing and starts scrolling.
+    static let maxVisible: CGFloat = 160
+
+    /// Height the text view itself needs so nothing is clipped.
+    static func contentHeight(used: CGFloat, inset: CGFloat) -> CGFloat {
+        max(minVisible, ceil(used + inset * 2 + 6))
+    }
+
+    /// Height the composer occupies on screen — capped, so the transcript
+    /// keeps its space and the draft scrolls instead.
+    static func visibleHeight(for contentHeight: CGFloat) -> CGFloat {
+        min(maxVisible, contentHeight)
+    }
+
+    /// Whether the draft overflows the visible area.
+    static func needsScroller(for contentHeight: CGFloat) -> Bool {
+        contentHeight > maxVisible
+    }
+}
+
 private final class ChatTextView: NSTextView {
     var onSend: (() -> Bool)?
     var onHistoryUp: (() -> Void)?
@@ -399,14 +428,36 @@ private final class ChatTextView: NSTextView {
     func reportHeight() {
         guard let onContentHeight, let layoutManager, let textContainer else { return }
         let used = layoutManager.usedRect(for: textContainer).height
-        let total = used + textContainerInset.height * 2 + 6
-        let height = max(52, min(160, ceil(total)))
-        if abs(frame.height - height) > 0.5 {
+        let contentHeight = ComposerHeightPolicy.contentHeight(
+            used: used,
+            inset: textContainerInset.height
+        )
+        // The view itself must stay as tall as its text. Capping it here made
+        // `documentView.height == clipView.height`, so the enclosing scroll
+        // view saw nothing to scroll and simply clipped the overflow — long
+        // drafts were unreadable past the sixth line. Only the height handed
+        // to SwiftUI is capped; the composer stops growing and scrolls.
+        if abs(frame.height - contentHeight) > 0.5 {
             var next = frame
-            next.size.height = height
+            next.size.height = contentHeight
             frame = next
         }
-        onContentHeight(height)
+        if let scroll = enclosingScrollView {
+            // Show the scroller only while there is something to scroll. A
+            // permanently visible track looks broken on a one-line composer;
+            // a hidden one hides the fact that text continues below.
+            let needsScroller = ComposerHeightPolicy.needsScroller(for: contentHeight)
+            if scroll.autohidesScrollers == needsScroller {
+                scroll.autohidesScrollers = !needsScroller
+            }
+            // Shrinking back under the cap leaves the clip view parked at the
+            // old offset, which renders as blank space below short text.
+            if !needsScroller, scroll.contentView.bounds.origin.y > 0.5 {
+                scroll.contentView.scroll(to: .zero)
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+        }
+        onContentHeight(ComposerHeightPolicy.visibleHeight(for: contentHeight))
     }
 
     override func didChangeText() {

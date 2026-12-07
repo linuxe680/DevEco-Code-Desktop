@@ -14,6 +14,8 @@ final class LocalizationLintTests: XCTestCase {
     private static let identicalValueAllowlist: Set<String> = [
         "@ai-sdk/openai-compatible",
         "DevEco Code Desktop",
+        // Product name on the assistant identity row: a brand, not prose.
+        "DevEco Code",
         "https://api.example.com/v1",
         "let answer = 42",
         "• %lld",

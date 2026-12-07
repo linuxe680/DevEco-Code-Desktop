@@ -69,6 +69,7 @@
 "Context compacted" = "上下文已压缩";
 "Network error — retrying…" = "网络错误，正在重试…";
 "You" = "我";
+"DevEco Code" = "DevEco Code";
 "Thinking" = "思考过程";
 "Revert to here…" = "回退到此处…";
 "Session is reverted to an earlier message; new prompts continue from there." = "会话已回退到较早的消息，新对话将从那里继续。";

@@ -26,6 +26,10 @@ struct MessageRow {
     /// `compaction` part on a user-role message. It has no text of its own,
     /// so the row renders as a timeline divider instead of an empty bubble.
     var isCompaction: Bool = false
+    /// First assistant message of a consecutive run. The transcript draws the
+    /// assistant identity mark (avatar + name) only here, so a multi-step
+    /// reply does not stack one header per tool round.
+    var isTurnStart: Bool = false
 }
 
 /// Everything a row derives from its neighbours. Deliberately holds no
@@ -39,6 +43,7 @@ private struct RowDecoration {
     var isDateDivider = false
     var modelChangeNotice: String?
     var isCompaction = false
+    var isTurnStart = false
 }
 
 /// Derives transcript rows incrementally.
@@ -75,6 +80,9 @@ final class TranscriptRowCache {
         var thinking: ThinkingRun?
         var tool: ToolRun?
         var foldedCount = 0
+        /// Role of the previous folded message, so the assistant identity mark
+        /// can be limited to the start of a run without rescanning the array.
+        var lastRole: String?
     }
 
     private var checkpoint = FoldState()
@@ -225,7 +233,8 @@ final class TranscriptRowCache {
                 tools: decoration.tools,
                 isDateDivider: decoration.isDateDivider,
                 modelChangeNotice: decoration.modelChangeNotice,
-                isCompaction: decoration.isCompaction
+                isCompaction: decoration.isCompaction,
+                isTurnStart: decoration.isTurnStart
             )
         }
     }
@@ -405,6 +414,10 @@ final class TranscriptRowCache {
             closeThinking(&state)
             closeTool(&state)
         }
+        // Identity mark goes on the first assistant row of a run; the rest of
+        // the run continues the same visual block.
+        let isTurnStart = message.info.role == "assistant" && state.lastRole != "assistant"
+        state.lastRole = message.info.role
 
         let day = message.info.createdDate.map { Calendar.current.startOfDay(for: $0) }
         let showDay = day != nil && day != state.lastDay
@@ -427,7 +440,8 @@ final class TranscriptRowCache {
                 tools: nil,
                 isDateDivider: showDay,
                 modelChangeNotice: notice,
-                isCompaction: compaction
+                isCompaction: compaction,
+                isTurnStart: isTurnStart
             )
         )
         state.foldedCount += 1

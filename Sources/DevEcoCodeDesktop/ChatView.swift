@@ -673,6 +673,7 @@ struct ChatView: View {
             groupedTools: row.tools?.anchorID == row.message.id ? row.tools?.parts : nil,
             suppressInlineTools: row.tools != nil,
             isLastMessage: row.message.id == store.messages.last?.id,
+            isTurnStart: row.isTurnStart,
             // Passed as props (not read off the store/providers environment)
             // so a draft keystroke or any other @Published change does not
             // re-evaluate every bubble's body.
@@ -1237,7 +1238,9 @@ struct ChatView: View {
                             // The hover strip now lives inside each message
                             // row, so the inter-message gap is reduced by the
                             // strip's height to keep the visual rhythm.
-                            LazyVStack(alignment: .leading, spacing: 8) {
+                            // Widened from 8: adjacent turns ran together once
+                            // the bubbles lost their card chrome.
+                            LazyVStack(alignment: .leading, spacing: 14) {
                                 ForEach(messageRows, id: \.message.id) { row in
                                     messageRowView(row)
                                 }

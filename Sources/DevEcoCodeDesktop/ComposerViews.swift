@@ -26,7 +26,7 @@ struct ComposerInput: View {
     /// Owned here, not by ChatView: the text view reports its height on every
     /// keystroke, and writing that into a parent @State rebuilt the transcript
     /// for a value only this subtree uses.
-    @State private var inputHeight: CGFloat = 52
+    @State private var inputHeight: CGFloat = ComposerHeightPolicy.minVisible
 
     var body: some View {
         ChatInput(
@@ -77,17 +77,17 @@ struct ComposerSendButton: View {
         } label: {
             Image(systemName: store.isSending ? "stop.fill" : "arrow.up")
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(
-                    store.isSending
-                        ? Color.white
-                        : Color(nsColor: .textBackgroundColor)
-                )
+                .foregroundStyle(.white)
                 .frame(width: 28, height: 28)
                 .background(
                     Circle().fill(
                         store.isSending
                             ? Color.red.opacity(0.9)
-                            : Color.primary.opacity(canSend ? 1 : 0.32)
+                            // Brand purple instead of an inverted primary disc:
+                            // the send affordance now belongs to the same
+                            // accent family as the user bubble and identity
+                            // mark, instead of reading as neutral chrome.
+                            : Theme.brandPurple.opacity(canSend ? 1 : 0.35)
                     )
                 )
                 .contentShape(Circle())
