@@ -107,6 +107,7 @@ final class ReviewFixTests: XCTestCase {
 
     func testLargeFrameSplitAcrossManyChunksStillDecodes() {
         let stream = EventStream()
+        stream.decodeSynchronouslyForTesting = true
         defer { stream.disconnect() }
         var received: [DevEvent] = []
         stream.onEvent = { received.append($0) }

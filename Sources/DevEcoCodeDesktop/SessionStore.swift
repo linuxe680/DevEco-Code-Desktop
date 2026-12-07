@@ -64,6 +64,32 @@ struct QueuedPrompt: Identifiable {
     }
 }
 
+/// What `sendQueuedNow` should do after its awaited abort returns.
+enum SendNowDecision: Equatable {
+    case send
+    case requeue
+    case drop
+    case vanished
+}
+
+/// A newer abort always wins over an older "send now". If the newer abort was
+/// a Stop it also cleared the queue, so re-adding the old snapshot would let
+/// the Stop's final flush send a prompt the user just cancelled.
+func sendNowDecision(
+    isLatest: Bool,
+    latestClearsQueue: Bool,
+    isAborting: Bool,
+    isVanished: Bool
+) -> SendNowDecision {
+    if isVanished {
+        return isLatest ? .vanished : .drop
+    }
+    guard isLatest else {
+        return latestClearsQueue ? .drop : .requeue
+    }
+    return isAborting ? .requeue : .send
+}
+
 @MainActor
 final class SessionStore: ObservableObject {
     typealias PendingAttachment = DevEcoCodeDesktop.PendingAttachment
@@ -311,15 +337,22 @@ final class SessionStore: ObservableObject {
 
     /// Test-only: stand in for an abort POST that has not returned yet.
     func markAbortRequestPendingForTesting(_ sessionID: String) {
-        pendingAbortRequests.insert(sessionID)
+        _ = beginAbortRequest(sessionID, clearQueue: false)
         abortingSessionIDs.insert(sessionID)
     }
 
     /// Test-only: mirror the abort request's final cleanup in performAbort.
     func completeAbortForTesting(_ sessionID: String) {
-        pendingAbortRequests.remove(sessionID)
         finishRun(sessionID)
-        abortingSessionIDs.remove(sessionID)
+        let isLast = (abortRequestsBySession[sessionID]?.pendingCount ?? 0) <= 1
+        endAbortRequest(sessionID)
+        if isLast {
+            abortingSessionIDs.remove(sessionID)
+        }
+    }
+
+    func pendingAbortCountForTesting(_ sessionID: String) -> Int {
+        abortRequestsBySession[sessionID]?.pendingCount ?? 0
     }
 
     /// Test-only hook for the fallback poll's per-session stall decision.
@@ -716,10 +749,51 @@ final class SessionStore: ObservableObject {
     /// assistant message that still sits at the transcript tail while the new
     /// reply has not been persisted yet (common right after a reconnect).
     private var runStartedAtBySession: [String: Date] = [:]
-    /// An abort POST is still in flight. `session.error(aborted)` must not
-    /// clear the abort flag here, or a `session.idle` arriving first would
-    /// flush the queue and send the next prompt before the server is idle.
-    private var pendingAbortRequests: Set<String> = []
+    private struct AbortRequestState {
+        var pendingCount = 0
+        var latestSequence: UInt64 = 0
+        var latestClearsQueue = false
+    }
+
+    private struct AbortOutcome {
+        let isLatest: Bool
+        let latestClearsQueue: Bool
+    }
+
+    /// Abort POSTs still in flight, per session. A plain Set let the first
+    /// completion release `abortingSessionIDs` while a second POST was still
+    /// pending, so a queued prompt could race the server-side abort. The
+    /// latest sequence also lets `sendQueuedNow` detect that a newer abort
+    /// superseded its own request.
+    private var abortRequestsBySession: [String: AbortRequestState] = [:]
+
+    private func beginAbortRequest(_ sessionID: String, clearQueue: Bool) -> UInt64 {
+        var state = abortRequestsBySession[sessionID] ?? AbortRequestState()
+        state.pendingCount += 1
+        state.latestSequence &+= 1
+        state.latestClearsQueue = clearQueue
+        abortRequestsBySession[sessionID] = state
+        return state.latestSequence
+    }
+
+    private func endAbortRequest(_ sessionID: String) {
+        guard var state = abortRequestsBySession[sessionID] else { return }
+        state.pendingCount = max(0, state.pendingCount - 1)
+        if state.pendingCount == 0 {
+            abortRequestsBySession.removeValue(forKey: sessionID)
+        } else {
+            abortRequestsBySession[sessionID] = state
+        }
+    }
+
+    private func hasPendingAbortRequest(_ sessionID: String) -> Bool {
+        (abortRequestsBySession[sessionID]?.pendingCount ?? 0) > 0
+    }
+
+    private func isLatestAbortRequest(_ sessionID: String, sequence: UInt64) -> Bool {
+        abortRequestsBySession[sessionID]?.latestSequence == sequence
+    }
+
     /// Sessions removed from this store. A `prompt_async`/`abort`/snapshot
     /// task can outlive the delete that invalidated it; these tombstones let
     /// the late continuation distinguish "still exists, just not selected"
@@ -817,6 +891,55 @@ final class SessionStore: ObservableObject {
 
     func forgetVanishedSessionForTesting(_ sessionID: String) {
         forgetVanishedSession(sessionID)
+    }
+
+    /// Test-only: the per-session collections `purgeRuntimeState` owns.
+    /// Returning keys instead of values keeps the seam cheap and lets a test
+    /// assert that deletion/vanish leaves no trace of the removed id.
+    func perSessionRuntimeKeysForTesting() -> [String: Set<String>] {
+        [
+            "pollTasks": Set(pollTasksBySession.keys),
+            "messageLoadTasks": Set(messageLoadTasks.keys),
+            "autoRetryTasks": Set(autoRetryTasksBySession.keys),
+            "autoRetryCount": Set(autoRetryCountBySession.keys),
+            "active": activeSessionIDs,
+            "aborting": abortingSessionIDs,
+            "abortRequests": Set(abortRequestsBySession.keys),
+            "retryInfo": Set(retryInfoBySession.keys),
+            "unread": unreadSessionIDs,
+            "inlineErrors": Set(inlineErrorsBySession.keys),
+            "sessionStatuses": Set(sessionStatuses.keys),
+            "lastStreamActivity": Set(lastStreamActivityBySession.keys),
+            "runStartedAt": Set(runStartedAtBySession.keys),
+            "compacting": compactingSessionIDs,
+            "lastSentPrompt": Set(lastSentPromptBySession.keys),
+            "abortGeneration": Set(abortGenerationBySession.keys),
+            "autoTitleInFlight": autoTitleInFlight,
+        ]
+    }
+
+    func seedAutoRetryForTesting(_ sessionID: String) {
+        autoRetryCountBySession[sessionID] = 1
+        autoRetryTasksBySession[sessionID] = Task {}
+        retryInfoBySession[sessionID] = "retry"
+    }
+
+    func isAutoRetryTrackedForTesting(_ sessionID: String) -> Bool {
+        autoRetryTasksBySession[sessionID] != nil
+            || autoRetryCountBySession[sessionID] != nil
+    }
+
+    func setLastSentPromptForTesting(_ prompt: PromptSnapshot, for sessionID: String) {
+        lastSentPromptBySession[sessionID] = prompt
+    }
+
+    func isLastSentPromptTrackedForTesting(_ sessionID: String) -> Bool {
+        lastSentPromptBySession[sessionID] != nil
+    }
+
+    @discardableResult
+    func performSendForTesting(_ prompt: PromptSnapshot, sessionID: String) -> Bool {
+        performSend(prompt, sessionID: sessionID)
     }
 
     func isPermissionReplyDismissedForTesting(_ requestID: String) -> Bool {
@@ -984,6 +1107,7 @@ final class SessionStore: ObservableObject {
             ) { [weak self] _ in
                 Task { @MainActor in
                     self?.savedPermissionRules = AppSettings.savedPermissionRules
+                    self?.deniedPermissionRules = AppSettings.deniedPermissionRules
                 }
             }
         )
@@ -1097,19 +1221,20 @@ final class SessionStore: ObservableObject {
         do {
             let response: SavedPermissionResponse = try await api.get("api/permission/saved")
             guard generation == connectionGeneration, api === self.api else { return }
-            let rules = (response.data ?? []).compactMap { saved -> String? in
-                let action = saved.action ?? ""
-                let resource = saved.resource ?? ""
-                if action.isEmpty { return nil }
-                return resource.isEmpty ? "\(action)|" : "\(action)|\(resource)"
-            }
-            savedPermissionRules = rules
-            AppSettings.applyServerSavedRules(rules)
-            // Mirror the dedupe locally so the published deny list matches.
-            deniedPermissionRules = AppSettings.deniedPermissionRules
+            applySavedPermissions(response.data ?? [])
         } catch {
             // 服务端不可用时保留上次缓存，不阻塞连接。
         }
+    }
+
+    /// Applies a readable saved-permission payload to both the durable cache
+    /// and the published mirrors. An unreadable payload keeps the local rules
+    /// instead of erasing them.
+    private func applySavedPermissions(_ saved: [SavedPermission]) {
+        guard let rules = SavedPermission.rules(from: saved) else { return }
+        AppSettings.applyServerSavedRules(rules)
+        savedPermissionRules = AppSettings.savedPermissionRules
+        deniedPermissionRules = AppSettings.deniedPermissionRules
     }
 
     /// State that only has meaning for one live server process. Both a full
@@ -1122,7 +1247,7 @@ final class SessionStore: ObservableObject {
         notifiedPermissionIDs.removeAll()
         activeSessionIDs = []
         abortingSessionIDs = []
-        pendingAbortRequests.removeAll()
+        abortRequestsBySession.removeAll()
         pollTasksBySession.values.forEach { $0.cancel() }
         pollTasksBySession = [:]
         autoRetryCountBySession = [:]
@@ -2227,10 +2352,7 @@ final class SessionStore: ObservableObject {
             // The row is a placeholder: the server no longer lists this
             // session. Keep the draft instead of clearing it for a POST that
             // can only fail.
-            errorMessage = NSLocalizedString(
-                "This conversation is no longer available on the server. Your draft was kept — start a new session to send it.",
-                comment: "send blocked because the selected session vanished from the server"
-            )
+            reportVanishedSessionSendBlocked()
             return false
         }
         var state = composerState(for: sessionID)
@@ -2253,6 +2375,13 @@ final class SessionStore: ObservableObject {
             enqueue(QueuedPrompt(prompt: prompt), for: sessionID)
         }
         return true
+    }
+
+    private func reportVanishedSessionSendBlocked() {
+        errorMessage = NSLocalizedString(
+            "This conversation is no longer available on the server. Your draft was kept — start a new session to send it.",
+            comment: "send blocked because the selected session vanished from the server"
+        )
     }
 
     func removeQueued(_ prompt: QueuedPrompt) {
@@ -2283,18 +2412,41 @@ final class SessionStore: ObservableObject {
         var state = composerState(for: id)
         state.removeQueued(id: prompt.id)
         setQueue(state.queue, for: id)
-        await performAbort(sessionID: id, clearQueue: false, flushAfter: false)
+        let outcome = await performAbort(sessionID: id, clearQueue: false, flushAfter: false)
         // The delete may have landed while the abort was in flight. There is
         // no session left to send to, and re-queuing would recreate state.
         guard !isDeleted(id) else { return }
-        // Do not require the session to still be selected: the user may switch
-        // away during the awaited abort, and returning here would silently drop
-        // the prompt we already removed from the queue. Only skip when the
-        // prompt is back in the queue (an idle flush raced us), to avoid
-        // sending it twice.
-        guard !queue(for: id).contains(where: { $0.id == prompt.id }) else { return }
-        if !performSend(prompt.prompt, sessionID: id) {
-            enqueue(prompt, for: id, atFront: true)
+        let decision = sendNowDecision(
+            isLatest: outcome.isLatest,
+            latestClearsQueue: outcome.latestClearsQueue,
+            isAborting: abortingSessionIDs.contains(id),
+            isVanished: vanishedSelectedSessionID == id
+        )
+        switch decision {
+        case .send:
+            // Do not require the session to still be selected: the user may
+            // switch away during the awaited abort, and returning here would
+            // silently drop the prompt we already removed from the queue.
+            // Only skip when an idle flush already put it back, to avoid
+            // sending it twice.
+            guard !queue(for: id).contains(where: { $0.id == prompt.id }) else { return }
+            if !performSend(prompt.prompt, sessionID: id) {
+                enqueue(prompt, for: id, atFront: true)
+            }
+        case .requeue:
+            if !queue(for: id).contains(where: { $0.id == prompt.id }) {
+                enqueue(prompt, for: id, atFront: true)
+            }
+        case .vanished:
+            if !queue(for: id).contains(where: { $0.id == prompt.id }) {
+                enqueue(prompt, for: id, atFront: true)
+            }
+            reportVanishedSessionSendBlocked()
+        case .drop:
+            // A newer abort (usually Stop) superseded this "send now". Its
+            // queue clear already removed the snapshot; re-adding it would
+            // let the Stop's final flush send a cancelled prompt.
+            break
         }
     }
 
@@ -2441,6 +2593,7 @@ final class SessionStore: ObservableObject {
         }
         guard let api,
               !isDeleted(id),
+              vanishedSelectedSessionID != id,
               !activeSessionIDs.contains(id),
               !abortingSessionIDs.contains(id) else {
             return false
@@ -2959,25 +3112,58 @@ final class SessionStore: ObservableObject {
         return true
     }
 
-    /// Drops run state for a session the server no longer lists. Unlike
-    /// `applyDeletion` this is not a user delete, so drafts and cached
-    /// transcripts are left alone (the row may come back after a restore);
-    /// only timers, badges and error cards are cleaned up.
-    private func forgetVanishedSession(_ id: String) {
+    /// Clears every per-session value that only makes sense while the row is
+    /// live: timers, run bookkeeping, badges, abort state and transient
+    /// cards. Deletion and vanish share this list so a new dictionary only
+    /// has to be wired once; `perSessionRuntimeKeysForTesting()` enumerates
+    /// the same collections to catch future omissions.
+    private func purgeRuntimeState(_ id: String) {
         stopPolling(for: id)
         messageLoadTasks.removeValue(forKey: id)?.cancel()
         autoRetryTasksBySession.removeValue(forKey: id)?.cancel()
+        autoRetryCountBySession.removeValue(forKey: id)
         activeSessionIDs.remove(id)
         abortingSessionIDs.remove(id)
+        abortRequestsBySession.removeValue(forKey: id)
         retryInfoBySession.removeValue(forKey: id)
         unreadSessionIDs.remove(id)
         inlineErrorsBySession.removeValue(forKey: id)
         sessionStatuses.removeValue(forKey: id)
         lastStreamActivityBySession.removeValue(forKey: id)
         runStartedAtBySession.removeValue(forKey: id)
-        // The abort counter belongs to the vanished row too; keeping it would
-        // leak one key per session that disappears without a local delete.
+        // Compaction belongs to a row that no longer exists; leaving the
+        // marker behind would keep `isCompacting` true if the same id is
+        // selected again (or the row returns after a restore), permanently
+        // disabling the Compact button.
+        updateCompacting(false, for: id)
+        // The snapshot can hold pasted-image `data:` URLs (megabytes each);
+        // a row the server no longer lists must not keep them alive. It also
+        // cannot be retried while vanished, so the text is not lost from the
+        // user's point of view — the draft is kept separately.
+        lastSentPromptBySession.removeValue(forKey: id)
+        // The abort counter belongs to the row too; keeping it would leak one
+        // key per session that disappears without a local delete.
         abortGenerationBySession.removeValue(forKey: id)
+        // A rename in flight is keyed by session; the task removes it again
+        // when it finishes, so dropping it here only unblocks a recreated row.
+        autoTitleInFlight.remove(id)
+    }
+
+    /// Drops run state for a session the server no longer lists. Unlike
+    /// `applyDeletion` this is not a user delete, so drafts and cached
+    /// transcripts are left alone (the row may come back after a restore);
+    /// only timers, badges and error cards are cleaned up.
+    private func forgetVanishedSession(_ id: String) {
+        purgeRuntimeState(id)
+        // Permission/question cards belong to a session the server no longer
+        // lists. Keeping them lets the user answer a request whose endpoint
+        // can only 404. Question drafts are deliberately kept: if the row
+        // returns, the refreshed card restores the user's selections.
+        for request in pendingPermissions where request.sessionID == id {
+            notifiedPermissionIDs.remove(request.id)
+        }
+        pendingPermissions.removeAll { $0.sessionID == id }
+        pendingQuestions.removeAll { $0.sessionID == id }
         // The transcript belongs to a row that is gone from the server, so it
         // must not stay painted on the right. The selection and the draft are
         // kept on purpose: a refresh can be temporarily short (server restart,
@@ -2992,7 +3178,6 @@ final class SessionStore: ObservableObject {
             childSessions = []
             isLoadingDiff = false
             clearPendingDeltas()
-            inlineErrorsBySession.removeValue(forKey: id)
         }
     }
 
@@ -3027,27 +3212,7 @@ final class SessionStore: ObservableObject {
             // would let a later flush append into the next session.
             clearPendingDeltas()
         }
-        lastSentPromptBySession.removeValue(forKey: id)
-        lastStreamActivityBySession.removeValue(forKey: id)
-        runStartedAtBySession.removeValue(forKey: id)
-        // A deleted session can no longer be compacting; drop its marker so
-        // autoSelectRecentSession/select() cannot inherit a stale flag.
-        updateCompacting(false, for: id)
-        sessionStatuses.removeValue(forKey: id)
-        activeSessionIDs.remove(id)
-        abortingSessionIDs.remove(id)
-        pendingAbortRequests.remove(id)
-        retryInfoBySession.removeValue(forKey: id)
-        inlineErrorsBySession.removeValue(forKey: id)
-        unreadSessionIDs.remove(id)
-        // abortGenerationBySession is only ever incremented, never read once
-        // the session is gone. Left behind it grows by one key per session
-        // forever, so drop it wherever the session itself is dropped.
-        abortGenerationBySession.removeValue(forKey: id)
-        stopPolling(for: id)
-        messageLoadTasks.removeValue(forKey: id)?.cancel()
-        autoRetryCountBySession.removeValue(forKey: id)
-        autoRetryTasksBySession.removeValue(forKey: id)?.cancel()
+        purgeRuntimeState(id)
         clientAutoTitlesBySession.removeValue(forKey: id)
         manuallyRenamedSessionIDs.remove(id)
         AppSettings.clientAutoTitles = clientAutoTitlesBySession
@@ -3071,7 +3236,6 @@ final class SessionStore: ObservableObject {
             attachments = []
             queuedPrompts = []
             draftToken = UUID()
-            inlineErrorsBySession.removeValue(forKey: id)
             autoSelectRecentSession()
         }
         // Persist after the selection has been cleared or moved; writing
@@ -3088,8 +3252,15 @@ final class SessionStore: ObservableObject {
 
     /// Abort sequence the caller can wait for, so a follow-up prompt_async
     /// (e.g. "send queued prompt now") is not racing the server-side abort.
-    private func performAbort(sessionID id: String, clearQueue: Bool, flushAfter: Bool = true) async {
-        guard !isDeleted(id) else { return }
+    @discardableResult
+    private func performAbort(
+        sessionID id: String,
+        clearQueue: Bool,
+        flushAfter: Bool = true
+    ) async -> AbortOutcome {
+        guard !isDeleted(id) else {
+            return AbortOutcome(isLatest: false, latestClearsQueue: clearQueue)
+        }
         // Cancel the pending auto-retry before inserting the abort flag: the
         // timer wakes on a 2s delay, and finishRun clears the flag below, so
         // without this the retry would resend the prompt after Stop.
@@ -3111,12 +3282,17 @@ final class SessionStore: ObservableObject {
         if clearQueue {
             setQueue([], for: id)
         }
+        let sequence = beginAbortRequest(id, clearQueue: clearQueue)
+        defer { endAbortRequest(id) }
         guard let api else {
             finishRun(id)
-            return
+            let isLatest = isLatestAbortRequest(id, sequence: sequence)
+            let isLast = (abortRequestsBySession[id]?.pendingCount ?? 0) <= 1
+            if isLast {
+                abortingSessionIDs.remove(id)
+            }
+            return AbortOutcome(isLatest: isLatest, latestClearsQueue: clearQueue)
         }
-        pendingAbortRequests.insert(id)
-        defer { pendingAbortRequests.remove(id) }
         do {
             let _: EmptyResponse = try await api.post("session/\(id)/abort", body: nil)
         } catch {
@@ -3129,12 +3305,20 @@ final class SessionStore: ObservableObject {
         // An SSE `session.error(aborted)` or `session.idle` that lands first
         // must not open the queue while the server is still aborting.
         finishRun(id)
-        abortingSessionIDs.remove(id)
-        // The abort response means the server is idle again (or stopped on
-        // its own); anything queued during the window can go out now.
-        if flushAfter, !isDeleted(id) {
-            flushQueue(for: id)
+        let isLatest = isLatestAbortRequest(id, sequence: sequence)
+        let latestClearsQueue = abortRequestsBySession[id]?.latestClearsQueue ?? clearQueue
+        let isLast = (abortRequestsBySession[id]?.pendingCount ?? 0) <= 1
+        if isLast {
+            abortingSessionIDs.remove(id)
+            // The abort response means the server is idle again (or stopped
+            // on its own). A newer SendNow still owns the queue even if an
+            // older Stop is the last POST to return; a newer Stop already
+            // cleared it, so the older request must not resurrect anything.
+            if flushAfter, !isDeleted(id), isLatest || !latestClearsQueue {
+                flushQueue(for: id)
+            }
         }
+        return AbortOutcome(isLatest: isLatest, latestClearsQueue: latestClearsQueue)
     }
 
     /// - Parameter recordDecision: `false` for the automatic path (a saved
@@ -3253,10 +3437,7 @@ final class SessionStore: ObservableObject {
         guard generation == connectionGeneration, api === self.api else { return }
         var removed = false
         for entry in response.data ?? [] {
-            let action = entry.action ?? ""
-            let resource = entry.resource ?? ""
-            let key = resource.isEmpty ? "\(action)|" : "\(action)|\(resource)"
-            guard keys.contains(key) else { continue }
+            guard let key = entry.ruleKey, keys.contains(key) else { continue }
             try? await api.delete("api/permission/saved/\(entry.id)")
             removed = true
         }
@@ -3305,6 +3486,10 @@ final class SessionStore: ObservableObject {
         permissionRuleOutcome(
             permissionRequestForTesting(tool: tool, patterns: patterns)
         )
+    }
+
+    func applySavedPermissionsForTesting(_ saved: [SavedPermission]) {
+        applySavedPermissions(saved)
     }
 
     /// Per-session fallback snapshot refresh. The SSE stream remains the
@@ -3380,9 +3565,9 @@ final class SessionStore: ObservableObject {
         pollTasksBySession.removeValue(forKey: sessionID)
     }
 
-    private func finishRun(_ sessionID: String) {
+    private func finishRun(_ sessionID: String, resetRetryBudget: Bool = false) {
         activeSessionIDs.remove(sessionID)
-        if !pendingAbortRequests.contains(sessionID) {
+        if !hasPendingAbortRequest(sessionID) {
             abortingSessionIDs.remove(sessionID)
         }
         // The bump exists to invalidate stale captured generations. When the
@@ -3399,6 +3584,9 @@ final class SessionStore: ObservableObject {
         runStartedAtBySession.removeValue(forKey: sessionID)
         retryInfoBySession.removeValue(forKey: sessionID)
         autoRetryTasksBySession.removeValue(forKey: sessionID)?.cancel()
+        if resetRetryBudget {
+            autoRetryCountBySession.removeValue(forKey: sessionID)
+        }
         stopPolling(for: sessionID)
     }
 
@@ -3484,6 +3672,7 @@ final class SessionStore: ObservableObject {
             // Stop may have landed while the timer was waking up.
             guard !self.abortingSessionIDs.contains(sessionID),
                   !self.isDeleted(sessionID),
+                  self.vanishedSelectedSessionID != sessionID,
                   self.abortGenerationBySession[sessionID] == abortGeneration,
                   generation == self.connectionGeneration,
                   retryAPI === self.api else { return }
@@ -3491,6 +3680,7 @@ final class SessionStore: ObservableObject {
                   self.performSend(prompt, sessionID: sessionID, isAutoRetry: true) else {
                 if !self.abortingSessionIDs.contains(sessionID),
                    !self.isDeleted(sessionID),
+                   self.vanishedSelectedSessionID != sessionID,
                    self.abortGenerationBySession[sessionID] == abortGeneration {
                     self.recordSessionFailure(sessionID, message: message, kind: kind)
                 }
@@ -3614,9 +3804,18 @@ final class SessionStore: ObservableObject {
             // in flight; do not re-create status, unread, or notifications.
             guard !isDeleted(sessionID) else { return }
             sessionStatuses[sessionID] = "idle"
-            activeSessionIDs.remove(sessionID)
-            retryInfoBySession.removeValue(forKey: sessionID)
-            stopPolling(for: sessionID)
+            // A successful idle must run the same teardown as every other
+            // completion path: clear the run start, cancel a pending 2s
+            // auto-retry, and reset its budget. A pure status event for a
+            // session that never ran must not seed abort-generation state.
+            let needsRunCleanup = wasGenerating
+                || runStartedAtBySession[sessionID] != nil
+                || autoRetryTasksBySession[sessionID] != nil
+            if needsRunCleanup {
+                finishRun(sessionID, resetRetryBudget: true)
+            } else {
+                stopPolling(for: sessionID)
+            }
             if sessionID == selectedSessionID {
                 flushDeltas()
             }
@@ -3650,9 +3849,14 @@ final class SessionStore: ObservableObject {
                 || (sessionStatuses[sessionID].map { $0 != "idle" } ?? false)
             sessionStatuses[sessionID] = statusType
             if statusType == "idle" {
-                activeSessionIDs.remove(sessionID)
-                retryInfoBySession.removeValue(forKey: sessionID)
-                stopPolling(for: sessionID)
+                let needsRunCleanup = wasGenerating
+                    || runStartedAtBySession[sessionID] != nil
+                    || autoRetryTasksBySession[sessionID] != nil
+                if needsRunCleanup {
+                    finishRun(sessionID, resetRetryBudget: true)
+                } else {
+                    stopPolling(for: sessionID)
+                }
                 if sessionID == selectedSessionID {
                     flushDeltas()
                 }
@@ -3806,7 +4010,7 @@ final class SessionStore: ObservableObject {
                         // bumps the abort generation, cancelling an already
                         // queued network retry and silently dropping the
                         // prompt.
-                        if pendingAbortRequests.contains(sessionID) || abortingSessionIDs.contains(sessionID) {
+                        if hasPendingAbortRequest(sessionID) || abortingSessionIDs.contains(sessionID) {
                             finishRun(sessionID)
                             inlineErrorsBySession.removeValue(forKey: sessionID)
                         }
@@ -4137,6 +4341,10 @@ final class SessionStore: ObservableObject {
     /// Re-sends the last prompt of the selected session (inline error Retry).
     func retryLastPrompt() {
         guard let id = selectedSessionID, let prompt = lastSentPromptBySession[id] else { return }
+        guard vanishedSelectedSessionID != id else {
+            reportVanishedSessionSendBlocked()
+            return
+        }
         inlineErrorsBySession.removeValue(forKey: id)
         if isSending {
             enqueue(QueuedPrompt(prompt: prompt), for: id)
@@ -4154,6 +4362,10 @@ final class SessionStore: ObservableObject {
         guard let id = selectedSessionID,
               let user = messages.last(where: { $0.info.role == "user" }) else { return }
         guard !isDeleted(id) else { return }
+        guard vanishedSelectedSessionID != id else {
+            reportVanishedSessionSendBlocked()
+            return
+        }
         let prompt = lastSentPromptBySession[id] ?? PromptSnapshot(
             text: user.parts
                 .filter { $0.type == "text" && !$0.isInjected }
@@ -4175,6 +4387,10 @@ final class SessionStore: ObservableObject {
         // instead of regenerating the last one.
         guard await revert(to: user) else { return }
         guard selectedSessionID == id, !isDeleted(id) else { return }
+        guard vanishedSelectedSessionID != id else {
+            reportVanishedSessionSendBlocked()
+            return
+        }
         inlineErrorsBySession.removeValue(forKey: id)
         if !performSend(prompt, sessionID: id) {
             enqueue(QueuedPrompt(prompt: prompt), for: id)

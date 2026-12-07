@@ -251,3 +251,78 @@
 - 代码库工程素质高，**无必现崩溃、无数据损坏级缺陷**；本轮最值得动手的是 **P0-1（abortGeneration 泄漏）**、**P0-2（重连 run 起点残留 → 卡「生成中」/错误 flush）** 与 **P0-3/P0-4（流式性能双热点）**。
 - 建议先做「方向 A + 方向 B 的清理收敛 + P1-1 一行崩溃防护」这一批，投入产出比最高；随后按方向 C/D 迭代。
 - 现有测试全绿（439/439）是改造的安全网，每个修复都建议先补一条回归测试（尤其 P0-1/P0-2 这类状态泄漏，可用「遍历字典断言清理」的方式固化）。
+
+## 九、第十一轮修复（2026-12-07）
+
+`swift build` 零警告，`swift test --disable-sandbox --filter '.*'` **486/486 通过**（471 + 本轮新增 15 条回归）。
+
+**权限规则**
+- `SavedPermission.ruleKey/rules(from:)` 成为唯一解析源：跳过空 action 与 v2 字面量 `allow/deny`；非空但无可读工具名返回 `nil`，调用方保留本地规则。
+- `ProviderStore.permissionRules` 改为薄封装；`SessionStore.syncSavedPermissionsFromServer` 与 `revokeServerAllowRules` 共用同一实现，消除三份映射逻辑漂移。
+- 同步后同时镜像 `savedPermissionRules` 与 `deniedPermissionRules`；`.savedPermissionsDidChange` 观察者也刷新两个 published 镜像，设置页撤销 allow 后 deny 冲突不会残留。
+
+**运行收尾**
+- `session.idle` 与 `session.status == idle` 统一走 `finishRun(sessionID, resetRetryBudget: true)`：清理 run 起点、取消 2s 自动重试、重置重试预算与 retry 徽标。
+- `finishRun` 默认不重置 `autoRetryCountBySession`，保持 `session.error → 一次自动重试` 的既有预算；只有成功 idle 路径重置。
+- 纯状态 idle 不调用 `finishRun`，避免为从未运行的会话创建 `abortGenerationBySession` 键。
+
+**Abort 并发**
+- `pendingAbortRequests: Set` 改为 `[String: AbortRequestState]`（pending 计数 + 最新 sequence + 最新 abort 是否 clearQueue）。
+- 只有最后一个在途 abort 完成才释放 `abortingSessionIDs` 并 flush；第一个完成的 `defer` 不再提前放行队列。
+- `sendQueuedNow` 的后续决策抽成纯函数：最新且无在途请求 → 发送；最新但仍有旧 abort → 放回队首；非最新且后续是 Stop → 丢弃旧快照；非最新且后续仍是 SendNow → 放回队首；会话消失 → 最新则保留并提示。
+
+**消失会话**
+- `performSend` 增加 vanished 守卫，覆盖 Retry/Regenerate/SendNow/flushQueue/auto retry 等绕过 `send()` 的入口。
+- `retryLastPrompt`/`regenerateLastResponse` 对 vanished 直接给出「会话已不可用、草稿已保留」错误，不再静默入队。
+- `forgetVanishedSession` 补清 `lastSentPromptBySession`（避免附件 data URL 滞留）、`autoRetryCountBySession` 与 abort 请求状态；删除/重连路径同步清理。
+
+**导出文件名**
+- 新增 `TranscriptExporter.suggestedFilename(for:)`：清洗 `/ : \`、换行/控制字符，去掉重复 `.md`，按 UTF-8 字节截断到 200 字节，空标题回退本地化 `Session`；两个导出入口共用。
+
+**仍留作下一轮**
+- ~~`APIClient` 固定 30s 超时~~ 已在第十二轮按端点分级（`compact`/`summarize` 120s）。
+- `EventStream` 仍在主队列解码大帧；迁移到串行后台队列需同步处理事件顺序与 generation。
+- `SessionStore` 的 `draft`/`streamTick` 等高频 published 状态仍会让 `ChatView` body 重算；气泡 `Equatable` 已挡住行级重算，进一步需拆分 composer 状态。
+- 可把删除/消失/重连的 per-session 清理收敛为 `purgeSessionState(_:)`，并加「删除后所有 per-session 字典为空」的遍历断言，防止后续新增字典再次漏清。
+
+## 十、第十二轮修复（2026-12-07）
+
+`swift build` 零警告，`swift test --disable-sandbox --filter '.*'` **489/489 通过**（第十一轮 486 + 本轮新增 3 条回归）。
+
+- **端点级超时**：`APIClient.timeout(forPath:)` 按端点选择 30s/120s；`compact` 与 `summarize` 是模型重写整段转写的长任务，不再被统一 30s 超时误杀。
+- **消失会话卡片**：`forgetVanishedSession` 撤下该会话的 pending permission/question 卡片，避免用户回答一个只能 404 的请求；`questionDrafts` 保留，会话恢复后重新拉取卡片时用户的选择仍在。
+
+**仍留作下一轮**
+- `EventStream` 大帧解码迁出主队列（需保持帧顺序与 generation 隔离）。
+- `SessionStore` composer 高频状态拆分。
+- `purgeSessionState(_:)` 清理收敛与遍历断言。
+
+## 十一、第十三轮修复（2026-12-07）
+
+`swift build` 零警告，`swift test --disable-sandbox --filter '.*'` **500/500 通过**（第十二轮 489 + 本轮新增 11 条回归）。
+
+**SSE 解码移出主队列**
+- `EventStream` 新增串行 `decodeQueue`（`.userInitiated`）：`ingest` 仍在主队列完成字节缓冲与帧边界扫描，`String` 转换、SSE 行拆分、`JSONSerialization`/`JSONDecoder` 全部移到后台队列。
+- 新增 `generationLock` + `generationStorage`：`disconnect()` 与 `rejectResponse()` 先递增 generation，再清理任务/缓冲。后台解码块与主队列投递回调都校验 generation，重连后旧连接的排队帧不会污染新连接。
+- 帧仍按到达顺序串行解码；`onEvent` 统一在 `DispatchQueue.main.async` 中投递，生产路径保持主线程回调与顺序不变。
+- `decodeSynchronouslyForTesting` 保留同步路径给既有测试；`resetDecodeFailures()` 在同步测试模式下立即清零，避免 `disconnect()` 的异步清零与断言竞争。
+- 新增 2 条回归：多帧异步解码顺序 + 主线程投递；`disconnect()` 后旧 generation 帧必须被丢弃。
+
+**消失会话的压缩标记**
+- `forgetVanishedSession` 补 `updateCompacting(false, for:)`：此前会话从服务端列表消失时 `compactingSessionIDs` 会保留该 id，选中会话可能永久显示「压缩中」并禁用 Compact 按钮。
+- 新增 2 条回归：选中会话消失后 `isCompacting` 归零；后台会话消失只清自己的标记，不影响当前选中会话。
+
+**Per-session 清理收敛**
+- 删除与消失共用 `purgeRuntimeState(_:)`：轮询/加载任务、自动重试、abort 请求与 generation、retry/unread/inline error、状态与流活动时间、compacting、lastSentPrompt、autoTitleInFlight 一次清干净。
+- 新增 `perSessionRuntimeKeysForTesting()` 枚举同一批集合；2 条遍历回归分别覆盖删除与消失，后续新增字典若忘记接入 purge 会直接失败。
+
+**本地化 lint**
+- 新增 `LocalizationLintTests`（4 条）：两个 strings 文件无重复 key、en key 全部被 zh-Hans 覆盖、zh-Hans 值不得等于 key（5 个专有名词/代码样例白名单）、key 与译文的格式符必须一致。
+
+**导出文件名**
+- 200 字节截断恰好落在 `.md` 后时会生成 `name.md.md`；截断后再剥一次扩展名，新增 1 条回归。
+
+**仍留作下一轮**
+- `SessionStore` composer 高频状态（`draft`/`streamTick`）拆分，进一步减少 `ChatView` body 重算。
+- `EventStream` 显式 `shutdown()` 生命周期（当前主路径已由 `disconnect()` 断开 delegate 环引用）。
+- 导出文件名其余边界可继续补（路径分隔符、换行、重复 `.md`、UTF-8 截断、截断后扩展名均已覆盖）。

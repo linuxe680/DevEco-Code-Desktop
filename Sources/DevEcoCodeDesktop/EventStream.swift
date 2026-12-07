@@ -22,6 +22,21 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     /// Bytes already scanned with no terminator found. Keeps long, fragmented
     /// frames from being rescanned from byte zero on every network chunk.
     private var scanOffset = 0
+    /// JSON/SSE text parsing runs here instead of the main queue: a long tool
+    /// output frame can otherwise block a streaming frame. Frames are decoded
+    /// serially, then delivered to `onEvent` on the main queue in order.
+    private let decodeQueue = DispatchQueue(
+        label: "DevEcoCodeDesktop.event-decode",
+        qos: .userInitiated
+    )
+    /// Guards the generation counter read from both the main queue and
+    /// `decodeQueue`. A reconnect/close bumps it so already-queued frames
+    /// cannot reach the new connection.
+    private let generationLock = NSLock()
+    private var generationStorage: UInt64 = 0
+    /// Existing tests drive `ingest` synchronously and assert immediately.
+    /// Production leaves this false; the async path is covered separately.
+    var decodeSynchronouslyForTesting = false
     private var lastReceiveDate: Date?
     /// When the current socket opened. A server that accepts the connection
     /// but never sends a single byte must still trip the stall guard.
@@ -82,6 +97,31 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         session = nil
     }
 
+    private var streamGeneration: UInt64 {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        return generationStorage
+    }
+
+    private func bumpStreamGeneration() {
+        generationLock.lock()
+        generationStorage &+= 1
+        generationLock.unlock()
+    }
+
+    /// Clears the decode-failure counter on the queue that owns it. Tests
+    /// decode synchronously on the main queue, so clearing asynchronously
+    /// there would race with the assertions that follow `disconnect()`.
+    private func resetDecodeFailures() {
+        if decodeSynchronouslyForTesting {
+            consecutiveDecodeFailures = 0
+        } else {
+            decodeQueue.async { [weak self] in
+                self?.consecutiveDecodeFailures = 0
+            }
+        }
+    }
+
     func connect(baseURL: URL) {
         disconnect()
         ensureStalledCheck()
@@ -100,6 +140,7 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     }
 
     func disconnect() {
+        bumpStreamGeneration()
         // Nil out the task first so the completion callback knows the close
         // was intentional and does not trigger a reconnect.
         task?.cancel()
@@ -112,7 +153,7 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         connectedAt = nil
         isReceivingHeartbeats = false
         lastHTTPStatus = nil
-        consecutiveDecodeFailures = 0
+        resetDecodeFailures()
         stalledCheck?.cancel()
         stalledCheck = nil
     }
@@ -125,6 +166,7 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     }
 
     func rejectResponse(statusCode: Int?, contentType: String) {
+        bumpStreamGeneration()
         lastHTTPStatus = statusCode
         // Mirror a cancelled task: no socket is live after a fatal response,
         // so a later didCompleteWithError must not trigger a reconnect.
@@ -135,6 +177,7 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         stalledCheck = nil
         session?.invalidateAndCancel()
         session = nil
+        resetDecodeFailures()
         onFatalResponse?(statusCode, contentType)
     }
 
@@ -209,8 +252,20 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         lastReceiveDate = Date()
         isReceivingHeartbeats = true
         buffer.append(data)
+        let generation = streamGeneration
+        let synchronous = decodeSynchronouslyForTesting
         while let frame = nextFrameData() {
-            handleFrame(frame)
+            if synchronous {
+                handleFrame(frame, generation: generation, deliverSynchronously: true)
+            } else {
+                decodeQueue.async { [weak self] in
+                    self?.handleFrame(
+                        frame,
+                        generation: generation,
+                        deliverSynchronously: false
+                    )
+                }
+            }
         }
     }
 
@@ -254,7 +309,12 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         return frame
     }
 
-    private func handleFrame(_ data: Data) {
+    private func handleFrame(
+        _ data: Data,
+        generation: UInt64,
+        deliverSynchronously: Bool
+    ) {
+        guard generation == streamGeneration else { return }
         guard let frame = String(data: data, encoding: .utf8) else { return }
         var payloads: [String] = []
         var eventName: String?
@@ -301,6 +361,13 @@ final class EventStream: NSObject, URLSessionDataDelegate {
             return
         }
         consecutiveDecodeFailures = 0
-        onEvent?(event)
+        if deliverSynchronously {
+            onEvent?(event)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, generation == self.streamGeneration else { return }
+                self.onEvent?(event)
+            }
+        }
     }
 }

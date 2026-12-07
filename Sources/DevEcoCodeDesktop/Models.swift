@@ -1081,6 +1081,34 @@ struct SavedPermission: Codable, Identifiable {
     let resource: String?
 }
 
+extension SavedPermission {
+    /// The `"tool|pattern"` key this client uses to answer permission
+    /// requests. `nil` means the record carries no tool identity: either the
+    /// action is empty, or it is the v2 literal decision (`allow`/`deny`).
+    /// Keying such a record as `"allow|resource"` would store a rule that can
+    /// never match a request.
+    var ruleKey: String? {
+        guard let action, !action.isEmpty else { return nil }
+        let lowered = action.lowercased()
+        if lowered == "allow" || lowered == "deny" { return nil }
+        let resource = resource ?? ""
+        return resource.isEmpty ? "\(action)|" : "\(action)|\(resource)"
+    }
+
+    /// Maps `/api/permission/saved` records to rule keys.
+    ///
+    /// Returns `nil` when records arrived but none of them named a tool: that
+    /// is a schema this build cannot read, and overwriting the local cache
+    /// would erase every "Always allow" rule the user just recorded. An empty
+    /// list is a genuine "nothing saved" and returns `[]`, which does
+    /// overwrite.
+    static func rules(from saved: [SavedPermission]) -> [String]? {
+        if saved.isEmpty { return [] }
+        let rules = saved.compactMap(\.ruleKey)
+        return rules.isEmpty ? nil : rules
+    }
+}
+
 struct SavedPermissionResponse: Codable {
     let data: [SavedPermission]?
 }

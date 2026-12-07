@@ -542,3 +542,35 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 **测试**：新增 `AuditRound10Tests`（4）、`ToolRenderFixTests`（8）、`StoreCleanupFixTests`（8）、`BackupRestoreFixTests`（4）；修正 `AuditRound9` slice 旧语义测试与 `SessionIsolation` 的 finishRun 前置条件。
 
 **如实说明**：`MessageBubble` 内 `visiblePartText` 的"判空 + 渲染"两次计算（P2-11 的 3 次 → 2 次残留）未再收敛——跨子视图共享需引入全局 memo（staleness 风险大于收益），保留现状。
+
+# 第十一轮修复（2026-12-07）
+
+- **权限规则**：`SavedPermission` 统一解析（跳过字面量 allow/deny，无法解析时保留本地规则）；`SessionStore` 同步与 `ProviderStore`、撤销 allow 共用一份实现；allow/deny 两个 published 镜像随通知同步刷新。
+- **idle 收尾**：`session.idle` 与 `session.status=idle` 统一走 `finishRun`，清理 run 起点、自动重试任务/预算与 retry 徽标；纯 idle 不再创建 abort generation 键。
+- **Abort 并发**：每会话 pending 计数 + 最新 sequence；最后一个在途 abort 才释放 abort 标志并 flush；`sendQueuedNow` 用纯决策函数处理 Stop/SendNow 交叠，避免 Stop 后旧快照被重新发出。
+- **消失会话**：`performSend` 全入口增加 vanished 守卫；Retry/Regenerate 直接提示并保留草稿；vanish 时清理 lastSentPrompt、auto retry 与 abort 请求状态。
+- **导出**：文件名统一清洗路径分隔符、冒号、换行/控制字符、重复 `.md` 与超长 UTF-8，按 200 字节截断。
+- **验证**：`swift build` 零警告，`swift test --disable-sandbox --filter '.*'` 486/486，`plutil -lint` 两个 strings 文件通过，`git diff --check` 干净。
+
+## 下一轮方向
+
+1. ~~`APIClient` 按端点设置超时~~ ✅ 第十二轮已完成（`compact`/`summarize` 120s，其余 30s）。
+2. ~~`EventStream` 大帧解码迁出主队列~~ ✅ 第十三轮已完成（串行 decodeQueue + generation 隔离）；显式 `shutdown()` 生命周期仍可评估。
+3. 拆分 `SessionStore` 的高频 composer 状态（`draft`/`streamTick`），进一步减少 `ChatView` body 重算。
+4. ~~把 per-session 清理收敛为共享函数并用遍历断言防漏~~ ✅ 第十三轮已完成（`purgeRuntimeState(_:)` + `perSessionRuntimeKeysForTesting()`）。
+5. ~~补本地化值 lint~~ ✅ 第十三轮已完成；导出文件名边界回归可继续补。
+
+# 第十二轮修复（2026-12-07）
+
+- **端点级超时**：`APIClient.timeout(forPath:)` 为 `compact`/`summarize` 使用 120s，其余保持 30s；新增 2 条策略回归。
+- **消失会话卡片**：`forgetVanishedSession` 同时撤下 pending permission/question 卡片，保留 question 草稿；新增 1 条回归。
+- **验证**：`swift build` 零警告，完整测试 **489/489** 通过。
+
+# 第十三轮修复（2026-12-07）
+
+- **SSE 解码移出主队列**：`EventStream` 新增串行 `decodeQueue`，主队列只做字节缓冲与帧边界扫描；`generation` 在 `disconnect`/`rejectResponse` 时递增，后台解码与主队列投递双重校验，旧连接排队帧不会进入新连接。新增 2 条异步解码回归（顺序 + 断连丢弃）。
+- **消失会话压缩标记**：`forgetVanishedSession` 清 `compactingSessionIDs`，避免选中会话永久卡在「压缩中」；新增 2 条回归（选中/后台会话）。
+- **Per-session 清理收敛**：删除与消失共用 `purgeRuntimeState(_:)`，新增 `perSessionRuntimeKeysForTesting()` 遍历断言（2 条回归），防止新增 per-session 字典漏清。
+- **本地化 lint**：新增 `LocalizationLintTests`（4 条）：重复 key、en→zh 覆盖、zh 值等于 key（含白名单）、格式符漂移。
+- **导出文件名**：截断后再次剥离 `.md`，避免 200 字节上限恰好切在扩展名后产生 `.md.md`；新增 1 条回归。
+- **验证**：`swift build` 零警告，完整测试 **500/500** 通过，`plutil -lint` 两个 strings 文件通过，`git diff --check` 干净。

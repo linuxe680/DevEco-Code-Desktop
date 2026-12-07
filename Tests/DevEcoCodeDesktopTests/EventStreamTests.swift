@@ -8,6 +8,7 @@ final class EventStreamTests: XCTestCase {
     override func setUp() {
         super.setUp()
         stream = EventStream()
+        stream.decodeSynchronouslyForTesting = true
         events = []
         stream.onEvent = { [weak self] event in self?.events.append(event) }
     }
@@ -186,5 +187,43 @@ final class EventStreamTests: XCTestCase {
         XCTAssertEqual(events.count, 1)
         XCTAssertEqual(events[0].type, "long")
         XCTAssertEqual(events[0].property("text")?.count, 400 * "中文代码 abc ".count)
+    }
+
+    /// Production decodes off the main queue. Multiple frames arriving in one
+    /// network chunk must still be delivered in order, and only on main.
+    func testAsyncDecodeDeliversEventsInOrderOnMainQueue() {
+        stream.decodeSynchronouslyForTesting = false
+        let delivered = expectation(description: "three events delivered")
+        delivered.expectedFulfillmentCount = 3
+        stream.onEvent = { [weak self] event in
+            XCTAssertTrue(Thread.isMainThread)
+            self?.events.append(event)
+            delivered.fulfill()
+        }
+        let chunkText = #"data: {"type":"a"}"# + "\n\n"
+            + #"data: {"type":"b"}"# + "\n\n"
+            + #"data: {"type":"c"}"# + "\n\n"
+        let chunk = Data(chunkText.utf8)
+
+        stream.ingest(chunk)
+        XCTAssertTrue(events.isEmpty, "decoding must not block the ingest caller")
+
+        wait(for: [delivered], timeout: 2)
+        XCTAssertEqual(events.map(\.type), ["a", "b", "c"])
+    }
+
+    /// A disconnect bumps the generation before already-queued frames reach
+    /// the main queue, so stale events from the old socket must be dropped.
+    func testAsyncDecodeDropsQueuedFramesAfterDisconnect() {
+        stream.decodeSynchronouslyForTesting = false
+        let delivered = expectation(description: "stale frame must not be delivered")
+        delivered.isInverted = true
+        stream.onEvent = { _ in delivered.fulfill() }
+
+        stream.ingest(Data(#"data: {"type":"stale"}"#.utf8) + Data("\n\n".utf8))
+        stream.disconnect()
+
+        wait(for: [delivered], timeout: 0.5)
+        XCTAssertTrue(events.isEmpty)
     }
 }

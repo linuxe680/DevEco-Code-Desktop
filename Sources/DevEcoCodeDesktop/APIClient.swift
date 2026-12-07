@@ -13,6 +13,18 @@ final class APIClient {
     let baseURL: URL
     private let session: URLSession
 
+    static let defaultTimeout: TimeInterval = 30
+    /// `compact`/`summarize` ask the model to rewrite a whole transcript and
+    /// routinely exceed the 30s interactive budget.
+    static let longRunningTimeout: TimeInterval = 120
+
+    static func timeout(forPath path: String) -> TimeInterval {
+        let endpoint = path.split(separator: "/").last.map(String.init) ?? path
+        return endpoint == "compact" || endpoint == "summarize"
+            ? longRunningTimeout
+            : defaultTimeout
+    }
+
     init(baseURL: URL) {
         self.baseURL = baseURL
         let configuration = URLSessionConfiguration.ephemeral
@@ -102,7 +114,7 @@ final class APIClient {
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
-        request.timeoutInterval = 30
+        request.timeoutInterval = Self.timeout(forPath: url.path)
 
         // 仅 GET 是幂等的，才可安全自动重试。写请求（POST/PATCH/DELETE）
         // 若服务端已提交但响应丢失，重试会重复发送消息/创建会话——

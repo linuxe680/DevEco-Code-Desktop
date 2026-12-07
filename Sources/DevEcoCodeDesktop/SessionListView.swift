@@ -380,7 +380,7 @@ struct SessionListView: View {
 
     private func exportPanel(for session: Session) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = session.displayTitle.replacingOccurrences(of: "/", with: "-") + ".md"
+        panel.nameFieldStringValue = TranscriptExporter.suggestedFilename(for: session)
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true

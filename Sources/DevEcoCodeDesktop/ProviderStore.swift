@@ -202,19 +202,7 @@ final class ProviderStore: ObservableObject {
     /// recorded, so the caller keeps the local set instead. An empty list is a
     /// genuine "nothing saved" and returns `[]`, which does overwrite.
     nonisolated static func permissionRules(from saved: [SavedPermission]) -> [String]? {
-        if saved.isEmpty { return [] }
-        let rules = saved.compactMap { record -> String? in
-            guard let action = record.action, !action.isEmpty else { return nil }
-            // v2 puts the literal decision in `action` (see
-            // `PermissionRequest.tool`). Such a record carries no tool
-            // identity, so keying it as "allow|resource" would store a rule
-            // that can never match.
-            let lowered = action.lowercased()
-            if lowered == "allow" || lowered == "deny" { return nil }
-            let resource = record.resource ?? ""
-            return resource.isEmpty ? "\(action)|" : "\(action)|\(resource)"
-        }
-        return rules.isEmpty ? nil : rules
+        SavedPermission.rules(from: saved)
     }
 
     /// Revokes an "Always allow" rule.

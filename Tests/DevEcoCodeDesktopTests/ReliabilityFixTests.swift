@@ -197,6 +197,7 @@ final class ReliabilityFixTests: XCTestCase {
 
     func testSSEMultipleFramesMixedTerminators() {
         let stream = EventStream()
+        stream.decodeSynchronouslyForTesting = true
         var types: [String] = []
         stream.onEvent = { types.append($0.type) }
         let chunk = Data((
@@ -209,6 +210,7 @@ final class ReliabilityFixTests: XCTestCase {
 
     func testSSEAlternatingLFCRFrameTerminator() {
         let stream = EventStream()
+        stream.decodeSynchronouslyForTesting = true
         var types: [String] = []
         stream.onEvent = { types.append($0.type) }
         let chunk = Data((
@@ -221,6 +223,7 @@ final class ReliabilityFixTests: XCTestCase {
 
     func testSSESplitFrameStillWorks() {
         let stream = EventStream()
+        stream.decodeSynchronouslyForTesting = true
         var types: [String] = []
         stream.onEvent = { types.append($0.type) }
         let frame = Data("data: {\"type\":\"你好\"}\n\n".utf8)

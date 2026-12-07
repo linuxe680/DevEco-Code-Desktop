@@ -37,6 +37,66 @@ enum TranscriptExporter {
         return lines.joined(separator: "\n")
     }
 
+    /// Default name for the export save panel. Server titles can contain path
+    /// separators, colons, newlines, control characters, an existing `.md`
+    /// suffix, or enough CJK to exceed the filesystem's 255-byte limit.
+    static func suggestedFilename(for session: Session) -> String {
+        sanitizedFilename(session.displayTitle)
+    }
+
+    /// Internal for tests.
+    static func sanitizedFilename(_ title: String) -> String {
+        var name = title
+        for separator in ["/", ":", "\\"] {
+            name = name.replacingOccurrences(of: separator, with: "-")
+        }
+        name = name.unicodeScalars.map { scalar in
+            if CharacterSet.newlines.contains(scalar)
+                || CharacterSet.controlCharacters.contains(scalar) {
+                return " "
+            }
+            return String(scalar)
+        }.joined()
+        name = name.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        while name.lowercased().hasSuffix(".md") {
+            name = String(name.dropLast(3))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        }
+        if name.isEmpty {
+            name = NSLocalizedString("Session", comment: "fallback export filename")
+        }
+
+        // Cap by UTF-8 bytes while keeping whole Characters, so a CJK title
+        // cannot exceed APFS's 255-byte name limit (200 leaves room for
+        // ".md" and a possible duplicate suffix).
+        var truncated = ""
+        var byteCount = 0
+        for character in name {
+            let width = String(character).utf8.count
+            if byteCount + width > 200 { break }
+            truncated.append(character)
+            byteCount += width
+        }
+        truncated = truncated
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        // The byte cap can land right after a ".md" that was not at the end
+        // of the full title (e.g. "aaa….mdbbb" cut at 200 bytes). Strip it
+        // again so the result is not "name.md.md".
+        while truncated.lowercased().hasSuffix(".md") {
+            truncated = String(truncated.dropLast(3))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        }
+        if truncated.isEmpty {
+            truncated = NSLocalizedString("Session", comment: "fallback export filename")
+        }
+        return truncated + ".md"
+    }
+
     private static func firstModel(_ messages: [MessageRecord]) -> String? {
         messages
             .compactMap { record -> String? in
