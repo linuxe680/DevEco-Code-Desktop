@@ -69,4 +69,40 @@ final class DiffBadgeTests: XCTestCase {
             "a replayed diff for a deleted session must not resurrect a badge"
         )
     }
+
+    /// `applyDiffSnapshot` is the single entry point both the SSE `session.diff`
+    /// handler and the REST `loadDiff` use. Covering it here pins the contract
+    /// for both call sites without needing a live server.
+    func testApplyDiffSnapshotTracksCountAndSelectedList() {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_sel"
+
+        store.applyDiffSnapshot([FileDiff(file: "a.swift", patch: nil, additions: nil, deletions: nil, status: nil)], for: "ses_bg")
+        XCTAssertEqual(store.changedFileCount(for: "ses_bg"), 1)
+        XCTAssertTrue(store.diffs.isEmpty, "background snapshot must not repaint the selected list")
+
+        store.applyDiffSnapshot(
+            [
+                FileDiff(file: "x.swift", patch: nil, additions: nil, deletions: nil, status: nil),
+                FileDiff(file: "y.swift", patch: nil, additions: nil, deletions: nil, status: nil),
+            ],
+            for: "ses_sel"
+        )
+        XCTAssertEqual(store.changedFileCount(for: "ses_sel"), 2)
+        XCTAssertEqual(store.diffs.map(\.file), ["x.swift", "y.swift"])
+    }
+
+    func testClearStaleServerStateClearsChangedCount() {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_sel"
+        store.handle(diffEvent(sessionID: "ses_bg", files: ["a.swift", "b.swift"]))
+        XCTAssertEqual(store.changedFileCount(for: "ses_bg"), 2)
+
+        store.clearStaleServerStateForTesting()
+
+        XCTAssertEqual(store.changedFileCount(for: "ses_bg"), 0)
+        XCTAssertFalse(
+            store.perSessionRuntimeKeysForTesting()["changedFileCount"]?.contains("ses_bg") ?? true
+        )
+    }
 }

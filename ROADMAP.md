@@ -613,3 +613,11 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
   - 如实说明：`DiffStore` / `PermissionsStore` 等完整子 store 抽取会改变视图观察对象，需可运行环境验证 SwiftUI 观察，列为本轮之后的 Stage 2。
 - **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **532/532** 通过；`git diff --check` 干净；两个 `.strings` `plutil -lint` 通过。
   - 运维注记：本机直接跑 `swift test`（不带 filter）会复用旧的测试 bundle、漏跑新增用例（报 522 而非 532）；务必用仓库一贯的 `--filter '.*'` 形式。
+
+# 第十八轮修复（2026-12-09）：diff 计数单一入口 · VCS 重置 · CI 发现
+
+- **一致性修复**：新增 `applyDiffSnapshot(_:for:)` 作为 diff 快照唯一入口，SSE `session.diff` 与 REST `loadDiff` 都经它。此前 `loadDiff` 只更新 `diffs`、不更新 `changedFileCountBySession`——选中会话若经 REST 拿到 diff（如打开/切换、apply 后），侧栏「N 文件」徽标会缺失或滞后。新增 2 条回归（`testApplyDiffSnapshotTracksCountAndSelectedList` / `testClearStaleServerStateClearsChangedCount`）。
+- **潜在 bug**：`clearStaleServerState` 补清 `vcsStatus` / `vcsDiffs`——服务器重启或切换（`disconnect` / `retryStreamConnection`）后，VCS 标签页此前可能残留上一进程的工作树状态与 diff。
+- **CI**：`ci.yml` 测试步骤改用 `swift test --disable-sandbox --filter '.*'`，与仓库一贯命令一致，避免增量构建复用旧 bundle 漏跑新增用例。
+- **核查记录**：全仓复查 `Int(Double)` 崩溃类、`as!`/`try!`/`.first!`/`[0]` 强制解包与路径前缀包含判定——`applyDiffSnapshot` 之外未发现新的崩溃点；`addPastedFiles` 与 `isInsideSupportDirectory` 均已按路径分隔边界比较，无 `/proj-evil` 绕过。
+- **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **534/534** 通过；`git diff --check` 干净。

@@ -30,4 +30,4 @@ jobs:
         run: swift build
 
       - name: Test
-        run: swift test --disable-sandbox
+        run: swift test --disable-sandbox --filter '.*'

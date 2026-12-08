@@ -171,6 +171,19 @@ final class SessionStore: ObservableObject {
         changedFileCountBySession[sessionID] ?? 0
     }
 
+    /// Single source of truth for applying a session's diff snapshot. Always
+    /// records the changed-file count (drives the sidebar badge for both the
+    /// SSE `session.diff` path and a REST `loadDiff`), and materializes the full
+    /// `diffs` list only for the selected session. Keeping both entry points on
+    /// this one helper prevents the badge from going stale when a diff arrives
+    /// via `loadDiff` instead of the event stream.
+    func applyDiffSnapshot(_ files: [FileDiff], for sessionID: String) {
+        changedFileCountBySession[sessionID] = files.count
+        if sessionID == selectedSessionID {
+            diffs = files
+        }
+    }
+
     /// Compaction is a per-session operation: switching conversations while
     /// one is still running must not clear the other's in-progress state.
     /// `isCompacting` is published explicitly alongside the set: a computed
@@ -1311,6 +1324,11 @@ final class SessionStore: ObservableObject {
         // `session.diff` traffic; a restart must not leave stale counts on rows
         // whose ids happen to survive.
         changedFileCountBySession = [:]
+        // The VCS working-tree listing belongs to the previous server/project
+        // too. Leaving it behind paints the old server's status and diffs in the
+        // new connection's VCS tab until the user re-selects a session.
+        vcsStatus = []
+        vcsDiffs = []
     }
 
     /// `clearStaleServerState()` also drops tombstones, so a deleted session's
@@ -4023,10 +4041,7 @@ final class SessionStore: ObservableObject {
             // Track the count for every session so background work surfaces a
             // sidebar badge; only the selected session keeps the full diff list
             // that the Review panel renders.
-            changedFileCountBySession[sessionID] = incoming.count
-            if sessionID == selectedSessionID {
-                diffs = incoming
-            }
+            applyDiffSnapshot(incoming, for: sessionID)
         case "message.removed":
             guard sessionIDMatches(event), let messageID = event.property("messageID") else { return }
             messages.removeAll { $0.id == messageID }

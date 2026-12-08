@@ -25,7 +25,7 @@ extension SessionStore {
             let fetched: [FileDiff] = try await api.get("session/\(id)/diff")
             guard generation == connectionGeneration, api === self.api,
                   id == selectedSessionID, !isDeleted(id) else { return }
-            diffs = fetched
+            applyDiffSnapshot(fetched, for: id)
         } catch {
             guard generation == connectionGeneration, api === self.api,
                   id == selectedSessionID, !isDeleted(id) else { return }
