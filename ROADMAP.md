@@ -598,3 +598,18 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 2. 内存压力收口：挂 `DispatchSourceMemoryPressure`，系统吃紧时主动清 Markdown/高亮/图片缓存。
 3. View 层测试盲区：给「发送→清空→token 前进」「队列 chip 移除」「候选 Enter 补全」补组合用例。
 4. 分发与多窗口明确取舍：公证或文档说明；单窗口定位或按窗口路由会话，二选一。
+
+# 第十七轮优化（2026-12-09）：CI 门禁 · 内存压力 · 改动文件徽标 · SessionStore 拆分第一刀
+
+覆盖「下一轮方向」前三项，外加 P0 工程基座：
+
+- **CI 门禁**：新增 `.github/workflows/ci.yml`，push/PR 触发 `swift build` + `swift test --disable-sandbox`（与 `release.yml` 同款 macos-14 runner），同 ref 并发自动取消旧跑。此前仅 `v*` tag 触发，回归只能靠人工审计轮发现。
+- **内存压力收口**：`MarkdownCache.purge()` / `CodeHighlighter.purge()` / `ImageCache.purge()` / `DiffColorizer.purge()` 汇总到 `purgeRenderCaches()`；`AppDelegate` 挂 `DispatchSource.makeMemoryPressureSource([.warning, .critical])`，系统吃紧时清空解析/高亮/图片/diff 缓存。新增 `MemoryPressureCacheTests`（3）。
+- **改动文件徽标 + Review 实时**：`session.diff` 不再限定选中会话——为每个会话记录 `changedFileCountBySession`（后台会话首次获得改动反馈），仅选中会话物化完整 `diffs`；侧栏在 indicator 旁显示「N 文件」徽标；`purgeRuntimeState` / `clearStaleServerState` 一并清理。新增 `DiffBadgeTests`（4）。
+  - 如实说明：本轮**未**接入 `file.edited` / `workspace.status`——本机无 `deveco` CLI 与 `/doc`、全仓库检索不到这两个事件名，按臆测 schema 接线风险大于收益；待取得 server `/doc` 后再作为增量接入。当前徽标完全基于已验证的 `session.diff`。
+- **SessionStore 拆分第一刀**：
+  - 抽取 `UsageStore: ObservableObject`（`stats/usage` 的拉取、`isCurrent` 守卫、存储），`SessionStore.usage` 变只读透传，`init` 经 Combine 把 `usageStore.objectWillChange` 转发到 store，观察者不丢。新增 `UsageStoreTests`（2）。
+  - `loadDiff / loadVCS / applyVCSPatch / vcsQuery` 迁到 `SessionStore+Diff.swift`（方法级瘦身，`@Published` 状态仍在 store，观察语义不变；`api` / `connectionGeneration` / `isDeleted` / `vcsStatus` / `vcsDiffs` 改为模块内可见）。
+  - 如实说明：`DiffStore` / `PermissionsStore` 等完整子 store 抽取会改变视图观察对象，需可运行环境验证 SwiftUI 观察，列为本轮之后的 Stage 2。
+- **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **532/532** 通过；`git diff --check` 干净；两个 `.strings` `plutil -lint` 通过。
+  - 运维注记：本机直接跑 `swift test`（不带 filter）会复用旧的测试 bundle、漏跑新增用例（报 522 而非 532）；务必用仓库一贯的 `--filter '.*'` 形式。

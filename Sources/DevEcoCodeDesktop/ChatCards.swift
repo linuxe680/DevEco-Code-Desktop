@@ -173,6 +173,11 @@ enum ImageCache {
         cache.totalCostLimit = 128 * 1024 * 1024
     }
 
+    /// Releases every decoded image on memory pressure (up to the 128 MB budget).
+    static func purge() {
+        cache.removeAllObjects()
+    }
+
     /// Compact, stable cache key for an attachment URL.
     ///
     /// The raw URL is used as the key before this change, and a pasted image
@@ -1172,6 +1177,11 @@ enum DiffColorizer {
         cache.countLimit = 24
         return cache
     }()
+
+    /// Drops colorized diffs on memory pressure; they re-derive from the patch.
+    static func purge() {
+        cache.removeAllObjects()
+    }
 
     static func attributed(for patch: String) -> AttributedString {
         let key = digest(patch)

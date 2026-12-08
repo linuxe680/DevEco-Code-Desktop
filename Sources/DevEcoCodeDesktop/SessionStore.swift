@@ -133,8 +133,8 @@ final class SessionStore: ObservableObject {
     @Published var workPanelOpenBySession: [String: Bool] = [:]
     @Published var workPanelTab: WorkPanelTab = .review
     private var workPanelTabBySession: [String: WorkPanelTab] = [:]
-    @Published private(set) var vcsStatus: [VcsStatus] = []
-    @Published private(set) var vcsDiffs: [VcsDiff] = []
+    @Published var vcsStatus: [VcsStatus] = []
+    @Published var vcsDiffs: [VcsDiff] = []
     @Published private(set) var childSessions: [Session] = []
     /// Durable "always allow" rules the client records itself; the deveco
     /// server only remembers them for the lifetime of one server process.
@@ -159,6 +159,18 @@ final class SessionStore: ObservableObject {
     /// File changes of the selected session, from session.diff / GET session/{id}/diff.
     @Published var diffs: [FileDiff] = []
     @Published var isLoadingDiff = false
+    /// Number of files changed, tracked for *every* session from `session.diff`
+    /// (the full `diffs` list is only materialized for the selected one). The
+    /// sidebar reads this to show a "N files changed" badge on background
+    /// sessions, which previously received no change feedback at all because the
+    /// `session.diff` handler discarded non-selected events.
+    @Published private(set) var changedFileCountBySession: [String: Int] = [:]
+
+    /// Changed-file count for a session, for the sidebar badge (`0` = no badge).
+    func changedFileCount(for sessionID: String) -> Int {
+        changedFileCountBySession[sessionID] ?? 0
+    }
+
     /// Compaction is a per-session operation: switching conversations while
     /// one is still running must not clear the other's in-progress state.
     /// `isCompacting` is published explicitly alongside the set: a computed
@@ -254,8 +266,15 @@ final class SessionStore: ObservableObject {
     private static let maxPermissionTombstones = 256
     /// Current git branch of the project (GET /vcs + vcs.branch.updated).
     @Published var vcsBranch: String?
-    /// Aggregated usage for the project (GET /stats/usage).
-    @Published var usage: UsageSummary?
+    /// Aggregated usage for the project (GET /stats/usage). Owned by
+    /// `UsageStore`; this passthrough plus the forwarded `objectWillChange`
+    /// (wired in `init`) keeps existing `store.usage` observers working.
+    let usageStore = UsageStore()
+    var usage: UsageSummary? { usageStore.summary }
+    /// Retains Combine subscriptions that forward a sub-store's changes into
+    /// this store's `objectWillChange` (so SwiftUI observers of `SessionStore`
+    /// still update when only the sub-store changed).
+    private var cancellables = Set<AnyCancellable>()
     /// Slash commands, skills, and MCP prompts (GET /command).
     @Published private(set) var commands: [DevCommand] = []
     /// Per-session activity ("busy"/"retry"/"idle") from session.status events,
@@ -634,7 +653,9 @@ final class SessionStore: ObservableObject {
             stashVariantForSelectedSession()
         }
     }
-    private var api: APIClient?
+    // Internal (not private) so the Diff/VCS methods can live in
+    // `SessionStore+Diff.swift` without exposing anything outside the module.
+    var api: APIClient?
     var apiForTools: APIClient? { api }
     /// The sidebar keeps its rows across a disconnect so the user can still
     /// read them; the composer must not pretend it can send.
@@ -646,13 +667,7 @@ final class SessionStore: ObservableObject {
         if let directory = fallbackDirectory, !directory.isEmpty { return directory }
         return nil
     }
-    func vcsQuery(mode: String? = nil) -> [String: String] {
-        var query = APIClient.locationQuery(directory: currentDirectory, workspace: nil)
-        if let mode { query["mode"] = mode }
-        return query
-    }
     let eventStream = EventStream()
-
     private var retryTask: Task<Void, Never>?
     private var pollTasksBySession: [String: Task<Void, Never>] = [:]
     /// 后台会话在 idle 时抓取的消息快照。切回该会话时先展示缓存，
@@ -822,7 +837,8 @@ final class SessionStore: ObservableObject {
     /// Bumps on every server connect/disconnect. Project-wide snapshots (VCS,
     /// usage, commands, agreement) have no session id to compare, so they use
     /// this to drop responses that belong to a previous server.
-    private var connectionGeneration: UInt64 = 0
+    // Internal for the cross-file Diff/VCS extension (see `api`).
+    var connectionGeneration: UInt64 = 0
     /// Test-only way to emulate a frame that was already queued on the old
     /// socket when `connect`/`disconnect` bumped the generation.
     func handleStaleEventForTesting(_ event: DevEvent, generation: UInt64) {
@@ -915,6 +931,7 @@ final class SessionStore: ObservableObject {
             "lastSentPrompt": Set(lastSentPromptBySession.keys),
             "abortGeneration": Set(abortGenerationBySession.keys),
             "autoTitleInFlight": autoTitleInFlight,
+            "changedFileCount": Set(changedFileCountBySession.keys),
         ]
     }
 
@@ -954,7 +971,8 @@ final class SessionStore: ObservableObject {
         return Date().timeIntervalSince(dismissedAt) < Self.permissionTombstoneTTL
     }
 
-    private func isDeleted(_ sessionID: String) -> Bool {
+    // Internal for the cross-file Diff/VCS extension (see `api`).
+    func isDeleted(_ sessionID: String) -> Bool {
         deletedSessionIDs.contains(sessionID)
     }
     /// Drafts stashed per session so switching preserves in-progress text.
@@ -1040,6 +1058,11 @@ final class SessionStore: ObservableObject {
         composer.onChange = { [weak self] text in
             self?.draftDidChange(text)
         }
+        // Forward the sub-store's changes so views observing `SessionStore`
+        // (rather than `usageStore` directly) still refresh when usage loads.
+        usageStore.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         // Show last known sessions immediately; the server refresh replaces
         // them once connected.
         if let data = UserDefaults.standard.data(forKey: Self.cacheSessionsKey),
@@ -1284,6 +1307,10 @@ final class SessionStore: ObservableObject {
         // stream retry forever (the cancelled auto-retry tasks were the
         // only code path that removed them).
         retryInfoBySession = [:]
+        // Changed-file badges are derived from this server process's
+        // `session.diff` traffic; a restart must not leave stale counts on rows
+        // whose ids happen to survive.
+        changedFileCountBySession = [:]
     }
 
     /// `clearStaleServerState()` also drops tombstones, so a deleted session's
@@ -1355,7 +1382,7 @@ final class SessionStore: ObservableObject {
         childSessions = []
         retryInfoBySession = [:]
         vcsBranch = nil
-        usage = nil
+        usageStore.reset()
         commands = []
         bumpDraftToken()
     }
@@ -1801,82 +1828,6 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    func loadDiff() async {
-        guard let api, let id = selectedSessionID else { return }
-        guard !isDeleted(id) else { return }
-        let generation = connectionGeneration
-        isLoadingDiff = true
-        defer {
-            if id == selectedSessionID { isLoadingDiff = false }
-        }
-        do {
-            let fetched: [FileDiff] = try await api.get("session/\(id)/diff")
-            guard generation == connectionGeneration, api === self.api,
-                  id == selectedSessionID, !isDeleted(id) else { return }
-            diffs = fetched
-        } catch {
-            guard generation == connectionGeneration, api === self.api,
-                  id == selectedSessionID, !isDeleted(id) else { return }
-            errorMessage = UserFacingError.message(error)
-        }
-    }
-
-    func loadVCS() async {
-        guard let api else { return }
-        let generation = connectionGeneration
-        let directory = currentDirectory
-        do {
-            let status: [VcsStatus] = try await api.get("vcs/status", query: vcsQuery())
-            let diffs: [VcsDiff] = try await api.get("vcs/diff", query: vcsQuery(mode: "git"))
-            // A project/session switch while the request was in flight must
-            // not show the previous project's working tree in this one.
-            guard generation == connectionGeneration,
-                  api === self.api,
-                  directory == currentDirectory else { return }
-            vcsStatus = status
-            vcsDiffs = diffs
-        } catch {
-            guard generation == connectionGeneration,
-                  api === self.api,
-                  directory == currentDirectory else { return }
-            errorMessage = UserFacingError.message(error)
-        }
-    }
-
-    func applyVCSPatch(_ patch: String) async -> Bool {
-        guard let api else { return false }
-        let generation = connectionGeneration
-        let directory = currentDirectory
-        do {
-            let response: VcsApplyResponse = try await api.post(
-                "vcs/apply",
-                query: vcsQuery(),
-                body: try VcsApplyRequest(patch: patch).jsonData()
-            )
-            guard generation == connectionGeneration,
-                  api === self.api,
-                  directory == currentDirectory else { return false }
-            guard response.applied else {
-                // A rejected patch used to return false with no message, so
-                // the Apply button looked like it did nothing. Say why.
-                errorMessage = NSLocalizedString(
-                    "The server did not apply this patch. Check for conflicting local changes and try again.",
-                    comment: "VCS apply rejected"
-                )
-                return false
-            }
-            await loadVCS()
-            await loadDiff()
-            return true
-        } catch {
-            guard generation == connectionGeneration,
-                  api === self.api,
-                  directory == currentDirectory else { return false }
-            errorMessage = UserFacingError.message(error)
-            return false
-        }
-    }
-
     func loadChildSessions() async {
         guard let api, let id = selectedSessionID else { return }
         guard !isDeleted(id) else { return }
@@ -2153,12 +2104,9 @@ final class SessionStore: ObservableObject {
     func loadUsage() async {
         guard let api else { return }
         let generation = connectionGeneration
-        do {
-            let fetched: UsageSummary = try await api.get("stats/usage")
-            guard generation == connectionGeneration, api === self.api else { return }
-            usage = fetched
-        } catch {
-            // Usage is optional decoration; ignore fetch failures quietly.
+        await usageStore.load(api: api) { [weak self] in
+            guard let self else { return false }
+            return generation == self.connectionGeneration && api === self.api
         }
     }
 
@@ -3166,6 +3114,9 @@ final class SessionStore: ObservableObject {
         // cannot be retried while vanished, so the text is not lost from the
         // user's point of view — the draft is kept separately.
         lastSentPromptBySession.removeValue(forKey: id)
+        // The changed-file badge is derived from session.diff; a row that no
+        // longer exists must not keep a stale count alive.
+        changedFileCountBySession.removeValue(forKey: id)
         // The abort counter belongs to the row too; keeping it would leak one
         // key per session that disappears without a local delete.
         abortGenerationBySession.removeValue(forKey: id)
@@ -4062,10 +4013,20 @@ final class SessionStore: ObservableObject {
             noteStreamActivity(for: sessionID)
             todos = decode(.array(todosValue.arrayValue ?? [])) ?? todos
         case "session.diff":
-            guard event.property("sessionID") == selectedSessionID,
+            guard let sessionID = event.property("sessionID"),
+                  !isDeleted(sessionID),
                   let properties = event.properties,
                   let diffValue = properties.objectValue?["diff"] else { return }
-            diffs = decode(.array(diffValue.arrayValue ?? [])) ?? diffs
+            // Decode once. A malformed payload leaves the previous state intact
+            // rather than showing an empty changes list.
+            guard let incoming: [FileDiff] = decode(.array(diffValue.arrayValue ?? [])) else { return }
+            // Track the count for every session so background work surfaces a
+            // sidebar badge; only the selected session keeps the full diff list
+            // that the Review panel renders.
+            changedFileCountBySession[sessionID] = incoming.count
+            if sessionID == selectedSessionID {
+                diffs = incoming
+            }
         case "message.removed":
             guard sessionIDMatches(event), let messageID = event.property("messageID") else { return }
             messages.removeAll { $0.id == messageID }

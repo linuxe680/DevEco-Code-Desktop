@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static var sharedStore: SessionStore?
     private var store: SessionStore? { Self.sharedStore }
     private var menuBarIcon: MenuBarIcon?
+    /// Retained so the system memory-pressure source stays registered for the
+    /// app's lifetime. Released on deinit (process exit).
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     static func registerStore(_ store: SessionStore) {
         sharedStore = store
@@ -26,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // first request. Replacing it with a memory-only cache prevents
         // `Cache.db` from being read or deleted while a URLSession is alive.
         URLCache.shared = URLCache(memoryCapacity: 8 * 1024 * 1024, diskCapacity: 0, diskPath: nil)
+        installMemoryPressureHandler()
         // Clicking a pasted screenshot writes it into Caches so LaunchServices
         // can open it. Clear copies from earlier launches off the main thread.
         Task.detached(priority: .utility) { AttachmentTempStore.sweep() }
@@ -49,6 +53,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if AppSettings.quitBehavior == .stopServer {
             server.stopForTermination()
         }
+    }
+
+    /// Releases the render caches when the system reports memory pressure. The
+    /// caches (parsed markdown, highlighted code, decoded images, colorized
+    /// diffs) are pure recomputable state, so dropping them mid-session is safe
+    /// and costs only a re-derive for whatever is on screen next.
+    private func installMemoryPressureHandler() {
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: .global(qos: .utility)
+        )
+        source.setEventHandler {
+            // NSCache is thread-safe, but hop to main to keep cache mutation on
+            // one queue and to match how the caches are normally touched.
+            DispatchQueue.main.async { purgeRenderCaches() }
+        }
+        source.resume()
+        memoryPressureSource = source
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {

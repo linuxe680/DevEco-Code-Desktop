@@ -318,6 +318,9 @@ struct SessionListView: View {
                         if let indicator = store.indicator(for: session.id) {
                             SessionIndicatorBadge(indicator: indicator)
                         }
+                        if store.changedFileCount(for: session.id) > 0 {
+                            ChangedFilesBadge(count: store.changedFileCount(for: session.id))
+                        }
                     }
                     if showsDirectory, let directory = session.directory {
                         Text((directory as NSString).lastPathComponent)
@@ -464,6 +467,33 @@ struct SessionIndicatorBadge: View {
                 .background(tint.opacity(0.12), in: Capsule())
             }
         }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// Sidebar cue for a session that changed files this run. Shown even for
+/// background sessions, whose changes the Review panel cannot surface until
+/// the conversation is selected.
+struct ChangedFilesBadge: View {
+    let count: Int
+
+    private var help: String {
+        NSLocalizedString("Files changed in this session", comment: "sidebar changed-file badge tooltip")
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "doc.badge.ellipsis")
+                .font(.caption2)
+            Text("\(count)")
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 1)
+        .background(Color.secondary.opacity(0.12), in: Capsule())
         .help(help)
         .accessibilityLabel(help)
     }

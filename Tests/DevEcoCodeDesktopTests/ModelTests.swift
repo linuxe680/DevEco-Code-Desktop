@@ -20,7 +20,11 @@ final class ModelTests: XCTestCase {
         XCTAssertNil(JSONValue.number(.nan).intValue)
         XCTAssertNil(JSONValue.number(.infinity).intValue)
         XCTAssertNil(JSONValue.number(-.infinity).intValue)
-        XCTAssertNil(JSONValue.number(1e400).intValue, "1e400 overflows Int")
+        // A finite value larger than Int.max must also degrade to nil (not trap).
+        XCTAssertNil(
+            JSONValue.number(Double.greatestFiniteMagnitude).intValue,
+            "finite-but-huge overflows Int"
+        )
         // `Double(Int.max)` rounds up to exactly 2^63, which is one past Int.max
         // and would trap on `Int(...)`. The guard must exclude it.
         XCTAssertNil(JSONValue.number(Double(Int.max)).intValue)

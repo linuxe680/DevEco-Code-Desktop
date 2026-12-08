@@ -75,6 +75,26 @@ enum MarkdownCache {
     static func estimatedCost(_ text: String) -> Int {
         max(1, text.utf8.count * 3)
     }
+
+    /// Drops every parsed-markdown cache. Called on system memory pressure: an
+    /// app left open across a long session otherwise keeps the nominal 64 MB of
+    /// parsed segments/blocks/inline runs resident even when idle.
+    static func purge() {
+        segments.removeAllObjects()
+        proseBlocks.removeAllObjects()
+        inline.removeAllObjects()
+    }
+}
+
+/// Drops every render-side cache (parsed markdown, highlighted code, decoded
+/// images, colorized diffs). One entry point so the memory-pressure handler and
+/// its tests agree on exactly what gets released; a new cache should be added
+/// here when introduced.
+func purgeRenderCaches() {
+    MarkdownCache.purge()
+    CodeHighlighter.purge()
+    ImageCache.purge()
+    DiffColorizer.purge()
 }
 
 /// Test hooks: NSCache returns the same box object on a hit, so tests can

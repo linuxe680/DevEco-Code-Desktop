@@ -31,6 +31,14 @@ enum CodeHighlighter {
     /// thread-safe without a lock.
     private static let regexCache = NSCache<NSString, NSRegularExpression>()
 
+    /// Releases highlighted snapshots and compiled regexes on memory pressure.
+    /// The colors are cheap to recompute from source; keeping them resident has
+    /// no value once the system asks for memory back.
+    static func purge() {
+        cache.removeAllObjects()
+        regexCache.removeAllObjects()
+    }
+
     /// Test hook for the cache contract. NSCache exposes the configured limits
     /// directly, so no timing heuristics are needed.
     static func cacheConfigurationForTesting() -> (count: Int, cost: Int) {
