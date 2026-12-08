@@ -59,6 +59,15 @@ final class ServerManager: ObservableObject {
         }
     }
 
+    /// Result of the launch-time "is the deveco CLI installed?" preflight.
+    /// Runs independently of the auto-start setting so the user is told to
+    /// install the required runtime on entry, not only after a failed boot.
+    enum CLIAvailability: Equatable {
+        case unknown
+        case installed(URL)
+        case missing
+    }
+
     /// Everything `launchServer` needs from the slow lookups: the CLI path,
     /// a free port, the log/data locations and the child environment. Built
     /// on a background task — on a first launch each resolution can spawn
@@ -89,6 +98,8 @@ final class ServerManager: ObservableObject {
     @Published private(set) var logSnapshot = ""
     @Published var errorMessage: String?
     @Published private(set) var failureReason: FailureReason?
+    /// Whether the deveco CLI is installed, from the launch-time preflight.
+    @Published private(set) var cliAvailability: CLIAvailability = .unknown
     @Published private(set) var serverVersion: String?
     /// True while a backup/restore data transfer holds the lifecycle gate.
     /// A `start()` racing the restore's directory swap would recreate an
@@ -100,6 +111,39 @@ final class ServerManager: ObservableObject {
     /// window; `start()` refuses to boot while it is held.
     func beginDataTransfer() { isRestoringData = true }
     func endDataTransfer() { isRestoringData = false }
+
+    /// Proactively checks whether the deveco CLI is installed, independently of
+    /// the auto-start setting and before any start attempt. Resolution can
+    /// shell out (`/bin/sh -c "command -v deveco"`), so it runs off the main
+    /// actor; `resolve` is injectable for tests.
+    func checkCLIInstallation(
+        resolve: @Sendable @escaping () -> URL? = { ServerManager.resolveDevecoExecutable() }
+    ) {
+        guard !cliCheckInFlight else { return }
+        cliCheckInFlight = true
+        Task { @MainActor [weak self] in
+            let url = await Task.detached(priority: .utility) { resolve() }.value
+            guard let self else { return }
+            self.cliCheckInFlight = false
+            self.cliAvailability = url.map { .installed($0) } ?? .missing
+        }
+    }
+
+    /// True when the CLI setup prompt should be shown: the preflight found no
+    /// CLI, or a start attempt failed specifically because it was missing.
+    /// Suppressed while the server is running or starting — an adopted
+    /// keep-alive process can be alive even if a fresh PATH lookup fails.
+    var needsCLISetup: Bool {
+        if state == .running || state == .starting { return false }
+        if failureReason == .devecoMissing { return true }
+        if case .missing = cliAvailability { return true }
+        return false
+    }
+
+    private var cliCheckInFlight = false
+
+    /// Test seam: set the preflight result without shelling out.
+    func setCLIAvailabilityForTesting(_ value: CLIAvailability) { cliAvailability = value }
 
     private(set) var port: UInt16 = 4096
 
@@ -361,11 +405,16 @@ final class ServerManager: ObservableObject {
             dataDirectory = ready.dataDirectory
             logURL = ready.logURL
             environment = ready.environment
+            // A successful plan proves the CLI resolved; retire any stale
+            // "missing" verdict from an earlier preflight so the setup prompt
+            // hides once the server can actually start.
+            cliAvailability = .installed(ready.executable)
         case .devecoMissing:
             // GUI apps are launched by launchd with a minimal PATH, so
             // `env deveco` does not work; the binary is resolved explicitly.
             state = .failed
             failureReason = .devecoMissing
+            cliAvailability = .missing
             errorMessage = NSLocalizedString(
                 "Could not find the deveco CLI. Install it globally, or set its full path in Settings → Server.",
                 comment: ""

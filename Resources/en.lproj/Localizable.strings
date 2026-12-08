@@ -69,3 +69,6 @@
 "Build time" = "Build time";
 "Git commit" = "Git commit";
 "Files changed in this session" = "Files changed in this session";
+"Install Node.js first if it isn't already — the deveco CLI runs on Node." = "Install Node.js first if it isn't already — the deveco CLI runs on Node.";
+"Copy install command" = "Copy install command";
+"Copied" = "Copied";

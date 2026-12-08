@@ -176,6 +176,12 @@ struct ContentView: View {
         .ignoresSafeArea(.container, edges: .top)
         .background(WindowChromeConfigurator())
         .onAppear {
+            // Detect the required deveco CLI up front, regardless of the
+            // auto-start setting, so a missing runtime produces an install
+            // prompt on entry instead of only after a failed boot.
+            if server.cliAvailability == .unknown {
+                server.checkCLIInstallation()
+            }
             if server.state == .stopped && AppSettings.autoStartServer {
                 server.start()
             }
@@ -254,7 +260,7 @@ struct ContentView: View {
             updateDockBadge()
         }
         .overlay {
-            if server.failureReason == .devecoMissing {
+            if server.needsCLISetup {
                 SetupCard(
                     onChooseBinary: { chooseBinary() },
                     onRetry: { server.start() },
@@ -474,6 +480,9 @@ private struct SetupCard: View {
     var onRetry: () -> Void
     var onOpenSettings: () -> Void
 
+    @State private var copiedCommand = false
+    private static let installCommand = "npm i -g @deveco/deveco-code@stable"
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label(NSLocalizedString("Set up the deveco CLI", comment: ""), systemImage: "wrench.and.screwdriver")
@@ -483,16 +492,34 @@ private struct SetupCard: View {
                 .font(.callout)
 
             VStack(alignment: .leading, spacing: 8) {
-                step(1, NSLocalizedString("Install it globally, e.g. npm i -g @deveco/deveco-code@stable", comment: ""))
-                step(2, NSLocalizedString("Or point the app at an existing binary below", comment: ""))
-                step(3, NSLocalizedString("Then pick a project folder and start chatting", comment: ""))
+                step(1, NSLocalizedString("Install Node.js first if it isn't already — the deveco CLI runs on Node.", comment: ""))
+                step(2, NSLocalizedString("Install it globally, e.g. npm i -g @deveco/deveco-code@stable", comment: ""))
+                step(3, NSLocalizedString("Or point the app at an existing binary below", comment: ""))
             }
 
-            HStack {
+            HStack(spacing: 8) {
+                Button {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(Self.installCommand, forType: .string)
+                    copiedCommand = true
+                } label: {
+                    Label(
+                        copiedCommand
+                            ? NSLocalizedString("Copied", comment: "install command copied")
+                            : NSLocalizedString("Copy install command", comment: ""),
+                        systemImage: copiedCommand ? "checkmark" : "doc.on.doc"
+                    )
+                }
                 Button(NSLocalizedString("Choose Binary…", comment: ""), action: onChooseBinary)
-                    .keyboardShortcut(.defaultAction)
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
                 Button(NSLocalizedString("Retry", comment: ""), action: onRetry)
+                    .keyboardShortcut(.defaultAction)
                 Button(NSLocalizedString("Open Settings…", comment: ""), action: onOpenSettings)
+                    .buttonStyle(.link)
             }
         }
         .padding(24)

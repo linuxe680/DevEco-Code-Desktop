@@ -621,3 +621,11 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 - **CI**：`ci.yml` 测试步骤改用 `swift test --disable-sandbox --filter '.*'`，与仓库一贯命令一致，避免增量构建复用旧 bundle 漏跑新增用例。
 - **核查记录**：全仓复查 `Int(Double)` 崩溃类、`as!`/`try!`/`.first!`/`[0]` 强制解包与路径前缀包含判定——`applyDiffSnapshot` 之外未发现新的崩溃点；`addPastedFiles` 与 `isInsideSupportDirectory` 均已按路径分隔边界比较，无 `/proj-evil` 绕过。
 - **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **534/534** 通过；`git diff --check` 干净。
+
+# 第十九轮（2026-12-09）：进入即检测 deveco CLI 并提示安装 + 核查
+
+- **新功能：进入软件先检测 CLI**：`ServerManager` 新增 `CLIAvailability`（unknown/installed/missing）与 `checkCLIInstallation()`。`ContentView.onAppear` 无论是否开启自动启动都会先探测本地 `deveco` 是否安装（解析在后台进行，可能 `command -v` 出 shell）。未安装时展示升级版 `SetupCard`：Node.js 前置说明、`npm i -g @deveco/deveco-code@stable` 一键复制、Choose Binary / Retry / Open Settings。
+- **bug 修复（新功能健壮性）**：`needsCLISetup` 在 server `running` / `starting` 时抑制——规避「预检 .missing 与 start 成功」竞态、以及 keep-alive 复用已运行进程时把安装卡盖在正常会话上；`launchServer` 的 ready / devecoMissing 分支同步回写 `cliAvailability`，安装后 Retry 能正确收起卡片。
+- **核查记录（确认无问题，未改动）**：`Int(Double)` 崩溃类、强制解包 / 数组下标、路径前缀包含、主线程阻塞点（`resolveDevecoExecutable` / `resolveNodeDirectory` / `acceptProductAgreement` 均在 `Task.detached` 中）、日志脱敏与错误文案 `sanitize`。
+- **本地化**：新增 3 个 key（Node 前置说明 / Copy install command / Copied），en+zh 同步；过程中一度与既有 `Copied` 重复，被 `LocalizationLintTests` 捕获后修正。
+- **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **539/539** 通过；`plutil -lint` 通过；`git diff --check` 干净。
