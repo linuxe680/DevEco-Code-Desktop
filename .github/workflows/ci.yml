@@ -1,0 +1,33 @@
+name: CI
+
+# Run the same build+test gate the release workflow uses, but on every push and
+# pull request. The repo relies on a large regression suite (500+ tests); before
+# this workflow regressions were only caught by manual audit rounds. Gating
+# merges and pushes on `swift build` + `swift test` moves that left.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same ref supersedes an in-flight run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Build
+        run: swift build
+
+      - name: Test
+        run: swift test --disable-sandbox
