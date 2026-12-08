@@ -10,6 +10,23 @@ func serverDate(milliseconds raw: Double) -> Date {
     return Date(timeIntervalSince1970: seconds)
 }
 
+/// Converts a server-provided `Double` to `Int` without trapping.
+///
+/// `Int(Double)` is a runtime trap for NaN, infinity and anything outside
+/// `Int`'s range, so a malformed counter (a provider reporting a huge context
+/// window, a bogus tool duration) could crash the app while a view renders.
+/// Clamp instead: an absurd number should look absurd, not kill the process.
+func safeInt(_ value: Double) -> Int {
+    guard value.isFinite else { return 0 }
+    // +2^63 is one past Int.max and is not representable as an Int; -2^63 is
+    // exactly Int.min. Comparing against `Double(Int.max)` would round up to
+    // 2^63 and still trap.
+    let limit = 9_223_372_036_854_775_808.0
+    if value >= limit { return Int.max }
+    if value <= -limit { return Int.min }
+    return Int(value)
+}
+
 enum JSONValue: Codable, Equatable {
     case string(String)
     case number(Double)
@@ -420,7 +437,7 @@ func compactTokenCount(_ value: Double) -> String {
         return String(format: "%.1fk", value / 1_000)
             .replacingOccurrences(of: ".0k", with: "k")
     }
-    return String(Int(value))
+    return String(safeInt(value))
 }
 
 /// Millisecond epochs; assistant messages also carry `completed`.
@@ -438,7 +455,7 @@ func formatChatDuration(milliseconds: Double) -> String {
     if seconds >= 60 {
         // Round the whole duration first so 119.6s becomes "2m 0s" rather
         // than independently rounding minutes and seconds to "2m 60s".
-        let rounded = Int(seconds.rounded())
+        let rounded = safeInt(seconds.rounded())
         return String(
             format: NSLocalizedString("%dm %02ds", comment: "minutes and seconds"),
             rounded / 60,

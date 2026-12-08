@@ -25,8 +25,8 @@ final class ComposerIsolationTests: XCTestCase {
         withExtendedLifetime((storeSub, composerSub)) {}
     }
 
-    /// Programmatic replacements still go through the store's token, which is
-    /// what lets NSTextView distinguish a real clear/switch from stale typing.
+    /// Programmatic replacements still go through a token, which is what lets
+    /// NSTextView distinguish a real clear/switch from stale typing.
     func testProgrammaticReplacementKeepsTokenSemantics() {
         let store = SessionStore()
         let token = store.draftToken
@@ -34,5 +34,24 @@ final class ComposerIsolationTests: XCTestCase {
         XCTAssertEqual(store.draftToken, token, "user typing must not bump the token")
         store.bumpDraftToken()
         XCTAssertNotEqual(store.draftToken, token)
+    }
+
+    /// Sending, switching sessions and edit & resend used to publish the token
+    /// from `SessionStore`, rebuilding every observer of the store for a value
+    /// only the input reads. The bump must stay inside the composer.
+    func testProgrammaticReplacementPublishesOnlyComposer() {
+        let store = SessionStore()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+        var storeChanges = 0
+        var composerChanges = 0
+        let storeSub = store.objectWillChange.sink { _ in storeChanges += 1 }
+        let composerSub = store.composer.objectWillChange.sink { _ in composerChanges += 1 }
+
+        store.bumpDraftToken()
+
+        XCTAssertEqual(storeChanges, 0, "a token bump must not invalidate every store observer")
+        XCTAssertEqual(composerChanges, 1)
+        withExtendedLifetime((storeSub, composerSub)) {}
     }
 }

@@ -9,7 +9,6 @@ struct ComposerInput: View {
     var enterSends: Bool
     var fontSize: Double
     var focusTrigger: Int
-    var draftToken: UUID
     var placeholder: String
     var onHistoryUp: () -> Void
     var onHistoryDown: () -> Void
@@ -34,7 +33,7 @@ struct ComposerInput: View {
             enterSends: enterSends,
             fontSize: fontSize,
             focusTrigger: focusTrigger,
-            draftToken: draftToken,
+            draftToken: composer.token,
             placeholder: placeholder,
             onHistoryUp: onHistoryUp,
             onHistoryDown: onHistoryDown,

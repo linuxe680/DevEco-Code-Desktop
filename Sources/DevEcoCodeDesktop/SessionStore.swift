@@ -599,7 +599,9 @@ final class SessionStore: ObservableObject {
     /// history recall, edit & resend). NSTextView uses this token to
     /// distinguish a real external replacement from a stale SwiftUI render
     /// of user typing. A UUID avoids the wraparound hazard of an Int counter.
-    @Published private(set) var draftToken = UUID()
+    /// The token lives on `ComposerModel`; forwarding it keeps the store API
+    /// (and its tests) unchanged without republishing on every replacement.
+    var draftToken: UUID { composer.token }
     /// The draft lives in its own observable object so a keystroke does not
     /// invalidate every view observing the session store. This passthrough
     /// keeps the existing store API (send, history, tests) unchanged.
@@ -609,7 +611,7 @@ final class SessionStore: ObservableObject {
         set { composer.draft = newValue }
     }
 
-    func bumpDraftToken() { draftToken = UUID() }
+    func bumpDraftToken() { composer.bumpToken() }
 
     /// Bumped when the store filled the composer on the user's behalf and the
     /// input should take focus. `draftToken` alone cannot express this: it also
@@ -1355,7 +1357,7 @@ final class SessionStore: ObservableObject {
         vcsBranch = nil
         usage = nil
         commands = []
-        draftToken = UUID()
+        bumpDraftToken()
     }
 
     var selectedSession: Session? {
@@ -1685,7 +1687,7 @@ final class SessionStore: ObservableObject {
         childSessions = []
         clearPendingDeltas()
         draft = draftsBySession[id] ?? ""
-        if draft != oldDraft { draftToken = UUID() }
+        if draft != oldDraft { bumpDraftToken() }
         queuedPrompts = queuesBySession[id] ?? []
         attachments = attachmentsBySession[id] ?? []
         // Restore this session's model/variant pick. Capture both BEFORE any
@@ -2418,7 +2420,10 @@ final class SessionStore: ObservableObject {
         var state = composerState(for: id)
         let restoredModel = prompt.model
         let restoredVariant = prompt.prompt.variant
-        state.editQueued(prompt, model: restoredModel, variant: restoredVariant)
+        // The draft being displaced into the queue keeps the model/variant the
+        // composer is currently on. Passing the edited prompt's model here made
+        // it inherit a pick the user had already changed away from.
+        state.editQueued(prompt, model: selectedModel, variant: selectedVariant)
         applyComposerState(state, for: id)
         setModel(restoredModel, for: id)
         setVariant(restoredVariant, for: id)
@@ -2516,7 +2521,7 @@ final class SessionStore: ObservableObject {
         attachments = state.attachments
         attachmentsBySession[sessionID] = state.attachments
         setQueue(state.queue, for: sessionID)
-        if draft != oldDraft { draftToken = UUID() }
+        if draft != oldDraft { bumpDraftToken() }
     }
 
     /// Builds the `POST /session/{id}/command` body. The deveco schema differs
@@ -2654,7 +2659,7 @@ final class SessionStore: ObservableObject {
         )
         // draft is a plain @Published value: bump once for every code-driven
         // replacement so the NSTextView can clear exactly once per send.
-        draftToken = UUID()
+        bumpDraftToken()
 
         // POST continuations must be tied to both the connection generation
         // and the exact API instance. A server restart (or manual retry) can
@@ -2939,7 +2944,7 @@ final class SessionStore: ObservableObject {
                     attachmentsBySession[id] = attachments
                 }
             }
-            if draft != oldDraft { draftToken = UUID() }
+            if draft != oldDraft { bumpDraftToken() }
             // The user asked to edit this message; put the caret in the
             // composer so Enter resends without an extra click.
             requestComposerFocus()
@@ -3255,7 +3260,7 @@ final class SessionStore: ObservableObject {
             draft = ""
             attachments = []
             queuedPrompts = []
-            draftToken = UUID()
+            bumpDraftToken()
             autoSelectRecentSession()
         }
         // Persist after the selection has been cleared or moved; writing

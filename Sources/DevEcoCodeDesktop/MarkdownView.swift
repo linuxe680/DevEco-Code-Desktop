@@ -222,7 +222,13 @@ func removingSystemNoticeLines(_ text: String) -> String {
         let line = String(rawLine)
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         if markdownFence(trimmed[...]) != nil {
+            // Fence lines are Markdown structure, not notice text: keep them
+            // so the renderer, copy-as-Markdown and the exporter still see a
+            // code block. Dropping them here meant any reply that also carried
+            // a bookkeeping notice ("💡 Recalled …") lost its fences and the
+            // snippet degraded to plain paragraphs.
             inCode.toggle()
+            kept.append(line)
             continue
         }
         if inCode || !isSystemNoticeLine(trimmed) {

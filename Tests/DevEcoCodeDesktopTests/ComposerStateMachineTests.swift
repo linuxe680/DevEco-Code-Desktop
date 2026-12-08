@@ -160,4 +160,20 @@ final class ComposerStateMachineTests: XCTestCase {
 
         XCTAssertEqual(state.draft, "queued")
     }
+
+    /// The draft that gets displaced into the queue must keep the composer's
+    /// current model/variant; the edited prompt's own pick is restored into the
+    /// composer separately by `SessionStore.editQueued`.
+    func testEditQueuedRequeuesDisplacedDraftWithCurrentPick() {
+        var state = ComposerState()
+        let queued = QueuedPrompt(text: "queued", model: "p/queued", variant: "high")
+        state.enqueue(queued)
+        state.draft = "draft"
+
+        state.editQueued(queued, model: "p/current", variant: "low")
+
+        XCTAssertEqual(state.queue.first?.text, "draft")
+        XCTAssertEqual(state.queue.first?.model, "p/current")
+        XCTAssertEqual(state.queue.first?.prompt.variant, "low")
+    }
 }

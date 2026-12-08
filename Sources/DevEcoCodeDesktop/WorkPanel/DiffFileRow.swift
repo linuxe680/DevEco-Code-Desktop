@@ -18,10 +18,10 @@ struct DiffFileRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
-                Text("+\(Int(diff.additions ?? 0))")
+                Text("+\(safeInt(diff.additions ?? 0))")
                     .font(.caption)
                     .foregroundStyle(.green)
-                Text("-\(Int(diff.deletions ?? 0))")
+                Text("-\(safeInt(diff.deletions ?? 0))")
                     .font(.caption)
                     .foregroundStyle(.red)
                 if let onOpenFile {

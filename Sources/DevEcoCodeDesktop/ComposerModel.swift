@@ -16,6 +16,18 @@ final class ComposerModel: ObservableObject {
         }
     }
 
+    /// Changes whenever code replaces `draft` (send/clear, session switch,
+    /// history recall, edit & resend) and never for the user's own typing.
+    /// NSTextView compares it against the token of the string it last
+    /// installed, so a stale SwiftUI render of a keystroke never overwrites
+    /// the live text. It lives here rather than on `SessionStore` because a
+    /// programmatic replacement is a composer concern: publishing it from the
+    /// store invalidated every transcript/sidebar observer for a value only
+    /// the input reads.
+    @Published private(set) var token = UUID()
+
+    func bumpToken() { token = UUID() }
+
     /// Called after a user-visible text change so the store can persist the
     /// per-session draft. The store owns the closure; the model stays free of
     /// networking and persistence.

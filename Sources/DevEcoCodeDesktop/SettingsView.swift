@@ -862,13 +862,18 @@ private struct ServerSettingsPane: View {
             // `ditto` must not snapshot a live server: `deveco serve` writes
             // its SQLite database continuously, and a mid-transaction copy
             // can restore into a corrupted session store — exactly when the
-            // backup matters most. Match the restore flow: stop → copy → boot.
+            // backup matters most. Match the restore flow: stop → copy → boot,
+            // with the lifecycle gate held throughout. Without the gate a
+            // foreground `start()` (app activation, status re-probe) can boot
+            // a server between `stopAndWait()` and `ditto`.
+            await MainActor.run { server.beginDataTransfer() }
             await server.stopAndWait()
             do {
                 try await Task.detached(priority: .userInitiated) {
                     try ServerManager.backupData(to: url)
                 }.value
                 await MainActor.run {
+                    server.endDataTransfer()
                     backupFailed = false
                     backupStatus = String(
                         format: NSLocalizedString("Backed up to %@.", comment: ""),
@@ -878,6 +883,7 @@ private struct ServerSettingsPane: View {
                 }
             } catch {
                 await MainActor.run {
+                    server.endDataTransfer()
                     backupFailed = true
                     backupStatus = String(
                         format: NSLocalizedString("Backup failed: %@", comment: ""),
@@ -1190,8 +1196,8 @@ private struct UsageSettingsPane: View {
 
                 if let total = store.usage?.total {
                     HStack(spacing: 20) {
-                        statItem("\(Int(total.sessions ?? 0))", NSLocalizedString("Sessions", comment: ""))
-                        statItem("\(Int(total.messages ?? 0))", NSLocalizedString("Messages", comment: ""))
+                        statItem("\(safeInt(total.sessions ?? 0))", NSLocalizedString("Sessions", comment: ""))
+                        statItem("\(safeInt(total.messages ?? 0))", NSLocalizedString("Messages", comment: ""))
                         statItem(String(format: "$%.2f", total.cost ?? 0), NSLocalizedString("Cost", comment: ""))
                     }
                     .padding(12)
@@ -1212,7 +1218,7 @@ private struct UsageSettingsPane: View {
                                         .lineLimit(1)
                                     Text(String(
                                         format: NSLocalizedString("%lld messages", comment: ""),
-                                        Int64(model.messages ?? 0)
+                                        Int64(safeInt(model.messages ?? 0))
                                     ))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)

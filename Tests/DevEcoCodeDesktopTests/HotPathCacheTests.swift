@@ -345,6 +345,31 @@ final class HotPathCacheTests: XCTestCase {
         XCTAssertTrue(visible.contains("Done."))
     }
 
+    /// Filtering notices must not delete the fences themselves: they are
+    /// Markdown structure, and losing them turned the snippet into prose in the
+    /// transcript, the copied answer and the export.
+    func testFencesSurviveNoticeStripping() {
+        let text = """
+        💡 Recalled memory (project)
+        Here is the helper:
+
+        ```swift
+        let a = 1
+        ```
+
+        Done.
+        """
+        let visible = visiblePartText(text, useMarkdown: true)
+        XCTAssertFalse(visible.contains("💡 Recalled"))
+        XCTAssertTrue(visible.contains("```swift"))
+        XCTAssertTrue(visible.contains("let a = 1"))
+        let segments = parseMarkdownSegments(visible)
+        XCTAssertTrue(segments.contains { segment in
+            guard case .code(let lang, let code) = segment else { return false }
+            return lang == "swift" && code == "let a = 1"
+        }, "the fence must still delimit a code segment")
+    }
+
     /// Only a real notice prefix qualifies — without one, even a perfect
     /// marker + parentheses match is ordinary prose.
     func testNoticeRequiresDecorativePrefix() {

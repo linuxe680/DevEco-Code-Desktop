@@ -1583,7 +1583,6 @@ struct ChatView: View {
                     ComposerInput(composer: store.composer, enterSends: sendOnEnter,
                                   fontSize: chatFontSize,
                                   focusTrigger: focusTrigger,
-                                  draftToken: store.draftToken,
                                   placeholder: NSLocalizedString("Write a message…", comment: ""),
                                   onHistoryUp: historyUp, onHistoryDown: historyDown,
                                   onArrowUp: handlePaletteUp, onArrowDown: handlePaletteDown,

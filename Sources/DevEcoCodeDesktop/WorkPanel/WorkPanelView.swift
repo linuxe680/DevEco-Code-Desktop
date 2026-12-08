@@ -148,8 +148,8 @@ struct WorkPanelReviewView: View {
         return store.diffs.filter { $0.file.localizedCaseInsensitiveContains(query) }
     }
 
-    private var totalAdditions: Int { filteredDiffs.reduce(0) { $0 + Int($1.additions ?? 0) } }
-    private var totalDeletions: Int { filteredDiffs.reduce(0) { $0 + Int($1.deletions ?? 0) } }
+    private var totalAdditions: Int { filteredDiffs.reduce(0) { $0 + safeInt($1.additions ?? 0) } }
+    private var totalDeletions: Int { filteredDiffs.reduce(0) { $0 + safeInt($1.deletions ?? 0) } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -493,7 +493,7 @@ private struct WorkPanelVCSView: View {
                                 .truncationMode(.middle)
                         }
                         Spacer()
-                        Text("+\(Int(item.additions)) -\(Int(item.deletions))")
+                        Text("+\(safeInt(item.additions)) -\(safeInt(item.deletions))")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }

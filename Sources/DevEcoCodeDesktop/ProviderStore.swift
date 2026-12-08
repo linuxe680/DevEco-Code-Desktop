@@ -78,7 +78,7 @@ final class ProviderStore: ObservableObject {
                 id: id,
                 provider: providerID,
                 name: model.name ?? model.id,
-                contextWindow: Int(model.limit?.context ?? 0),
+                contextWindow: safeInt(model.limit?.context ?? 0),
                 reasoning: !(model.variants ?? []).isEmpty
             )
             choices.append(choice)

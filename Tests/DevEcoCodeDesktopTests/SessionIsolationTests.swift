@@ -114,8 +114,11 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertEqual(store.draft, "queued question")
         XCTAssertEqual(store.queuedPrompts.first?.text, "work in progress")
         XCTAssertEqual(store.attachments.map(\.filename), ["queued.txt"])
-        XCTAssertEqual(store.queuedPrompts.first?.model, "provider/A")
-        XCTAssertEqual(store.queuedPrompts.first?.prompt.variant, "high")
+        // The displaced draft was typed under the composer's current pick, so
+        // it must be queued with that pick — not with the edited prompt's
+        // older model/variant, which is restored into the composer below.
+        XCTAssertEqual(store.queuedPrompts.first?.model, "provider/B")
+        XCTAssertEqual(store.queuedPrompts.first?.prompt.variant, "low")
     }
 
     func testEditQueuedRestoresQueuedModelVariant() {

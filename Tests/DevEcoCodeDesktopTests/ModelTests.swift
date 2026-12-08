@@ -35,6 +35,24 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(JSONValue.number(0).intValue, 0)
     }
 
+    /// Server counters and durations flow into `Int` for display. Extreme or
+    /// non-finite values must clamp instead of trapping the render pass.
+    func testSafeIntClampsInsteadOfTrapping() {
+        XCTAssertEqual(safeInt(0), 0)
+        XCTAssertEqual(safeInt(42.9), 42)
+        XCTAssertEqual(safeInt(-42.9), -42)
+        XCTAssertEqual(safeInt(.nan), 0)
+        XCTAssertEqual(safeInt(.infinity), 0)
+        XCTAssertEqual(safeInt(-.infinity), 0)
+        XCTAssertEqual(safeInt(1e300), Int.max)
+        XCTAssertEqual(safeInt(-1e300), Int.min)
+        XCTAssertEqual(safeInt(9_223_372_036_854_775_808.0), Int.max, "2^63 is out of range")
+        XCTAssertEqual(safeInt(-9_223_372_036_854_775_808.0), Int.min, "-2^63 is Int.min")
+        // Display helpers must stay crash-free on the same inputs.
+        XCTAssertFalse(compactTokenCount(-1e300).isEmpty)
+        XCTAssertFalse(formatChatDuration(milliseconds: 1e300).isEmpty)
+    }
+
     // MARK: Access mode
 
     func testAccessModeDefaultsToAskWithoutRules() {
