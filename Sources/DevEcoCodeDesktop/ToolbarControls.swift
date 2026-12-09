@@ -335,6 +335,7 @@ struct TranscriptToolbarActions: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help(NSLocalizedString("More", comment: ""))
+            .accessibilityLabel(Text(NSLocalizedString("More", comment: "")))
         }
     }
 

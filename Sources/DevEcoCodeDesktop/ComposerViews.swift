@@ -98,6 +98,9 @@ struct ComposerSendButton: View {
         .help(store.isSending
               ? NSLocalizedString("Stop generating", comment: "")
               : NSLocalizedString("Send message", comment: ""))
+        .accessibilityLabel(Text(store.isSending
+              ? NSLocalizedString("Stop generating", comment: "")
+              : NSLocalizedString("Send message", comment: "")))
     }
 }
 

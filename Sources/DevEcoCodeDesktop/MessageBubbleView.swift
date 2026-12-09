@@ -555,6 +555,7 @@ struct MessageBubble: View, Equatable {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                     .help(NSLocalizedString("Copy answer", comment: ""))
+                    .accessibilityLabel(Text(NSLocalizedString("Copy answer", comment: "")))
                 }
             }
             if message.info.role == "user" {
@@ -592,6 +593,7 @@ struct MessageBubble: View, Equatable {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(Text(help))
     }
 
     private func copyMessage() {

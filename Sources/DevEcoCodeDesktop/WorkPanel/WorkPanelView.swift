@@ -93,6 +93,7 @@ struct WorkPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .help(NSLocalizedString("Close Work Panel", comment: ""))
+                .accessibilityLabel(Text(NSLocalizedString("Close Work Panel", comment: "")))
             }
             .padding(.horizontal, 10)
             .frame(height: 38)

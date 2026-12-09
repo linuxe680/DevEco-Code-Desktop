@@ -641,3 +641,14 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 - 修复 `SetupCard` 的「Copied」确认不自动复位的 UX 小 bug（点击后 2s 复位，按钮可再次使用）。
 - 顺带核查（确认无问题）：SSE 帧解析（CR/LF/CRLF、多 `data:` 合并、`event:` 名回填）、`serverDate` 秒/毫秒阈值、会话分组与置顶派生缓存——均无缺陷。
 - **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **539/539** 通过；`plutil -lint` 通过；`git diff --check` 干净。
+
+# 第二十一轮（2026-12-09）：无障碍（VoiceOver）补齐
+
+- 为图标型交互控件补 `accessibilityLabel`（复用既有本地化文案，无新增 key）：
+  - 发送/停止按钮（`ComposerSendButton`，最关键）与生成中「停止」条
+  - 消息操作组（`actionButton`：复制 / 编辑重发 / 重新生成 / 回退到此处）、复制下拉菜单
+  - 搜索栏上/下一个匹配、关闭搜索；模型选择器
+  - 工具条「更多」菜单、Work Panel 关闭按钮、Diff 行「在项目中打开」
+- 工具条 `toolbarButton` 与多数带文案的 Button/Menu 已有可读标签，未重复添加；`Text` 型菜单项本身可读。
+- 说明：无障碍无法在本环境用 VoiceOver 实测，改动均为附加的 `.accessibilityLabel` 修饰符（零逻辑改动），以 build + 全量测试兜底。
+- **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **539/539** 通过；`git diff --check` 干净。

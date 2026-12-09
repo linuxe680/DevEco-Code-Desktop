@@ -434,6 +434,7 @@ struct ChatView: View {
             .buttonStyle(.plain)
             .disabled(visibleMessages.isEmpty)
             .help(NSLocalizedString("Previous match", comment: ""))
+            .accessibilityLabel(Text(NSLocalizedString("Previous match", comment: "")))
 
             Button { jumpSearch(1) } label: {
                 Image(systemName: "chevron.down")
@@ -445,6 +446,7 @@ struct ChatView: View {
             .buttonStyle(.plain)
             .disabled(visibleMessages.isEmpty)
             .help(NSLocalizedString("Next match", comment: ""))
+            .accessibilityLabel(Text(NSLocalizedString("Next match", comment: "")))
 
             Button {
                 closeSearch()
@@ -457,6 +459,7 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
             .help(NSLocalizedString("Close search", comment: ""))
+            .accessibilityLabel(Text(NSLocalizedString("Close search", comment: "")))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -800,6 +803,7 @@ struct ChatView: View {
         .fixedSize(horizontal: true, vertical: false)
         .layoutPriority(-1)
         .help(NSLocalizedString("Choose model for this session", comment: ""))
+        .accessibilityLabel(Text(NSLocalizedString("Choose model for this session", comment: "")))
         .sheet(isPresented: $showModelPicker) {
             modelPickerContent
         }

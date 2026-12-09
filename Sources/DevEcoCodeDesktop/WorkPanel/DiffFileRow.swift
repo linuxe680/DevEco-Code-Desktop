@@ -32,6 +32,7 @@ struct DiffFileRow: View {
                     }
                     .buttonStyle(.plain)
                     .help(NSLocalizedString("Open in project", comment: ""))
+                    .accessibilityLabel(Text(NSLocalizedString("Open in project", comment: "")))
                 }
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                     .font(.caption2)

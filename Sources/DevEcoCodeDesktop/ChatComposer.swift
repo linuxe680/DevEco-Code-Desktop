@@ -59,6 +59,7 @@ struct ActivityBar: View {
             }
             .buttonStyle(.plain)
             .help(NSLocalizedString("Stop generating", comment: ""))
+            .accessibilityLabel(Text(NSLocalizedString("Stop generating", comment: "")))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
