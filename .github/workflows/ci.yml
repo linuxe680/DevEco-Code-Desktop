@@ -19,7 +19,13 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: macos-14
+    # A small matrix so a change that only breaks on a newer/older toolchain is
+    # caught before release (the release itself targets macos-14).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -31,3 +37,18 @@ jobs:
 
       - name: Test
         run: swift test --disable-sandbox --filter '.*'
+
+  # Advisory only: the code is not yet formatted with swift-format, so this job
+  # reports drift but never blocks a merge (continue-on-error). Flip it to
+  # blocking once the tree has been reformatted in a dedicated change.
+  swift-format:
+    runs-on: macos-14
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install swift-format
+        run: brew install swift-format
+
+      - name: Lint (advisory)
+        run: swift-format lint --recursive Sources Tests
