@@ -503,6 +503,11 @@ private struct SetupCard: View {
                     pasteboard.clearContents()
                     pasteboard.setString(Self.installCommand, forType: .string)
                     copiedCommand = true
+                    // Revert the "Copied" confirmation so the button can be used
+                    // again (and doesn't stay stuck on "Copied" forever).
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        copiedCommand = false
+                    }
                 } label: {
                     Label(
                         copiedCommand

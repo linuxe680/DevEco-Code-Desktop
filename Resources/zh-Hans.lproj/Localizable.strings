@@ -702,3 +702,7 @@
 "Files changed in this session" = "本会话更改的文件";
 "Install Node.js first if it isn't already — the deveco CLI runs on Node." = "先安装 Node.js（若尚未安装）——deveco CLI 依赖 Node 运行。";
 "Copy install command" = "复制安装命令";
+"%dm %02ds" = "%d 分 %02d 秒";
+"A provider with this ID already exists. Choose another ID." = "已存在使用此 ID 的供应商，请换一个 ID。";
+"Model ID cannot be changed after creation." = "模型 ID 创建后不可更改。";
+"Update cancelled — try again." = "更新已取消——请重试。";

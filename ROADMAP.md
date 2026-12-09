@@ -629,3 +629,15 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 - **核查记录（确认无问题，未改动）**：`Int(Double)` 崩溃类、强制解包 / 数组下标、路径前缀包含、主线程阻塞点（`resolveDevecoExecutable` / `resolveNodeDirectory` / `acceptProductAgreement` 均在 `Task.detached` 中）、日志脱敏与错误文案 `sanitize`。
 - **本地化**：新增 3 个 key（Node 前置说明 / Copy install command / Copied），en+zh 同步；过程中一度与既有 `Copied` 重复，被 `LocalizationLintTests` 捕获后修正。
 - **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **539/539** 通过；`plutil -lint` 通过；`git diff --check` 干净。
+
+# 第二十轮（2026-12-09）：本地化缺漏修复 + 深度审计
+
+- **审计方法**：写脚本比对代码里 `NSLocalizedString("…")` 字面量与 `zh-Hans` 键表（既有 Lint 只校验 en⊆zh、重复键与格式符一致性，**不校验「代码用到但未翻译」**）。发现并修复 4 处「中文用户会看到英文」的缺漏：
+  - `%dm %02ds` → `%d 分 %02d 秒`（时长显示）
+  - `A provider with this ID already exists. Choose another ID.` → `已存在使用此 ID 的供应商，请换一个 ID。`
+  - `Model ID cannot be changed after creation.` → `模型 ID 创建后不可更改。`
+  - `Update cancelled — try again.` → `更新已取消——请重试。`
+- 同时对 SwiftUI `Text/Label/Button("…")` 字面量做了同口径扫描：仅剩 `/path/to/deveco`、`/path/to/node` 占位符与语言名 `English`，均为有意保留，无缺漏。
+- 修复 `SetupCard` 的「Copied」确认不自动复位的 UX 小 bug（点击后 2s 复位，按钮可再次使用）。
+- 顺带核查（确认无问题）：SSE 帧解析（CR/LF/CRLF、多 `data:` 合并、`event:` 名回填）、`serverDate` 秒/毫秒阈值、会话分组与置顶派生缓存——均无缺陷。
+- **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **539/539** 通过；`plutil -lint` 通过；`git diff --check` 干净。
