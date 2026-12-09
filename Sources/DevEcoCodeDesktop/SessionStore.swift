@@ -133,8 +133,6 @@ final class SessionStore: ObservableObject {
     @Published var workPanelOpenBySession: [String: Bool] = [:]
     @Published var workPanelTab: WorkPanelTab = .review
     private var workPanelTabBySession: [String: WorkPanelTab] = [:]
-    @Published var vcsStatus: [VcsStatus] = []
-    @Published var vcsDiffs: [VcsDiff] = []
     @Published private(set) var childSessions: [Session] = []
     /// Durable "always allow" rules the client records itself; the deveco
     /// server only remembers them for the lifetime of one server process.
@@ -156,9 +154,26 @@ final class SessionStore: ObservableObject {
     }
     /// Todo list for the selected session, from todo.updated / GET session/{id}/todo.
     @Published var todos: [TodoItem] = []
-    /// File changes of the selected session, from session.diff / GET session/{id}/diff.
-    @Published var diffs: [FileDiff] = []
-    @Published var isLoadingDiff = false
+    /// Diff / VCS review state is owned by `DiffStore`; these passthroughs plus
+    /// the forwarded `objectWillChange` (wired in `init`) keep the existing
+    /// `store.diffs` / `store.vcsStatus` readers working unchanged.
+    let diffStore = DiffStore()
+    var diffs: [FileDiff] {
+        get { diffStore.diffs }
+        set { diffStore.diffs = newValue }
+    }
+    var isLoadingDiff: Bool {
+        get { diffStore.isLoadingDiff }
+        set { diffStore.isLoadingDiff = newValue }
+    }
+    var vcsStatus: [VcsStatus] {
+        get { diffStore.vcsStatus }
+        set { diffStore.vcsStatus = newValue }
+    }
+    var vcsDiffs: [VcsDiff] {
+        get { diffStore.vcsDiffs }
+        set { diffStore.vcsDiffs = newValue }
+    }
     /// Number of files changed, tracked for *every* session from `session.diff`
     /// (the full `diffs` list is only materialized for the selected one). The
     /// sidebar reads this to show a "N files changed" badge on background
@@ -1074,6 +1089,13 @@ final class SessionStore: ObservableObject {
         // Forward the sub-store's changes so views observing `SessionStore`
         // (rather than `usageStore` directly) still refresh when usage loads.
         usageStore.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        // DiffStore needs the owning store for context reads (api, selection,
+        // generation, project dir, tombstones) and its changes must repaint
+        // observers of `SessionStore`'s `diffs`/`vcsStatus` passthroughs.
+        diffStore.store = self
+        diffStore.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         // Show last known sessions immediately; the server refresh replaces
