@@ -702,6 +702,11 @@
 "Files changed in this session" = "本会话更改的文件";
 "%lld files changed" = "%lld 个文件已更改";
 "Show file changes" = "查看文件更改";
+"Edited %lld files" = "已编辑 %lld 个文件";
+"Undo" = "撤销";
+"Revert the changes in this session" = "撤销本会话中的文件更改";
+"View changes" = "查看变更";
+"Show %lld more files" = "再显示 %lld 个文件";
 "Install Node.js first if it isn't already — the deveco CLI runs on Node." = "先安装 Node.js（若尚未安装）——deveco CLI 依赖 Node 运行。";
 "Copy install command" = "复制安装命令";
 "%dm %02ds" = "%d 分 %02d 秒";

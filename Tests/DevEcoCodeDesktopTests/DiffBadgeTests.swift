@@ -91,6 +91,30 @@ final class DiffBadgeTests: XCTestCase {
         )
     }
 
+    func testDiffSnapshotAnchorsChangeCardToLastAssistantReply() {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_sel"
+        store.messages = [
+            MessageRecord(info: MessageInfo(id: "u1", role: "user"), parts: []),
+            MessageRecord(info: MessageInfo(id: "a1", role: "assistant"), parts: []),
+        ]
+
+        store.handle(diffEvent(sessionID: "ses_sel", additions: [16], deletions: [11]))
+
+        let summary = store.fileChangeSummary(for: "ses_sel", messageID: "a1")
+        XCTAssertNotNil(summary)
+        XCTAssertEqual(summary?.fileCount, 1)
+        XCTAssertEqual(summary?.totalAdditions, 16)
+        XCTAssertEqual(summary?.totalDeletions, 11)
+        XCTAssertNil(store.fileChangeSummary(for: "ses_sel", messageID: "u1"))
+
+        store.applyDiffSnapshot([], for: "ses_sel")
+        XCTAssertNil(
+            store.fileChangeSummary(for: "ses_sel", messageID: "a1"),
+            "an empty diff must clear the inline card instead of showing 0 files"
+        )
+    }
+
     func testChangedCountIsClearedWhenSessionVanishes() {
         let store = SessionStore()
         store.selectedSessionID = "ses_sel"

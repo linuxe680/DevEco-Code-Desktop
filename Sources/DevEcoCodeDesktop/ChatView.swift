@@ -664,42 +664,56 @@ struct ChatView: View {
                 symbol: "arrow.down.right.and.arrow.up.left"
             )
         }
-        MessageBubble(
-            message: row.message,
-            isStreaming: StreamRenderText.shouldTypewrite(
-                row.message,
+        VStack(alignment: .leading, spacing: 8) {
+            MessageBubble(
+                message: row.message,
+                isStreaming: StreamRenderText.shouldTypewrite(
+                    row.message,
+                    isSending: store.isSending,
+                    isLast: row.message.id == store.messages.last?.id
+                ),
+                searchQuery: searchQuery,
+                aggregatedThinking: row.thinking?.anchorID == row.message.id ? row.thinking?.text : nil,
+                suppressInlineReasoning: row.thinking != nil,
+                groupedTools: row.tools?.anchorID == row.message.id ? row.tools?.parts : nil,
+                suppressInlineTools: row.tools != nil,
+                isLastMessage: row.message.id == store.messages.last?.id,
+                isTurnStart: row.isTurnStart,
+                // Passed as props (not read off the store/providers environment)
+                // so a draft keystroke or any other @Published change does not
+                // re-evaluate every bubble's body.
                 isSending: store.isSending,
-                isLast: row.message.id == store.messages.last?.id
-            ),
-            searchQuery: searchQuery,
-            aggregatedThinking: row.thinking?.anchorID == row.message.id ? row.thinking?.text : nil,
-            suppressInlineReasoning: row.thinking != nil,
-            groupedTools: row.tools?.anchorID == row.message.id ? row.tools?.parts : nil,
-            suppressInlineTools: row.tools != nil,
-            isLastMessage: row.message.id == store.messages.last?.id,
-            isTurnStart: row.isTurnStart,
-            // Passed as props (not read off the store/providers environment)
-            // so a draft keystroke or any other @Published change does not
-            // re-evaluate every bubble's body.
-            isSending: store.isSending,
-            resolvedModelName: resolvedModelName(for: row.message),
-            toolCardContext: ToolCardContext(
-                isSending: store.isSending,
-                pendingQuestions: store.pendingQuestions,
-                selectedSessionID: store.selectedSessionID
-            ),
-            onEdit: { Task { await store.editMessage(row.message) } },
-            onRevert: { Task { await store.revert(to: row.message) } },
-            onRegenerate: { Task { await store.regenerateLastResponse() } },
-            // Not @AppStorage inside the bubble: passing the value in lets it
-            // participate in `==`, so `.equatable()` below correctly re-renders
-            // on a font-size change while skipping rows whose inputs are equal
-            // (a keystroke then costs O(1) per unchanged bubble, not a body
-            // re-evaluation).
-            chatFontSize: AppSettings.chatFontSize
-        )
-        .equatable()
-        .id(row.message.id)
+                resolvedModelName: resolvedModelName(for: row.message),
+                toolCardContext: ToolCardContext(
+                    isSending: store.isSending,
+                    pendingQuestions: store.pendingQuestions,
+                    selectedSessionID: store.selectedSessionID
+                ),
+                onEdit: { Task { await store.editMessage(row.message) } },
+                onRevert: { Task { await store.revert(to: row.message) } },
+                onRegenerate: { Task { await store.regenerateLastResponse() } },
+                // Not @AppStorage inside the bubble: passing the value in lets it
+                // participate in `==`, so `.equatable()` below correctly re-renders
+                // on a font-size change while skipping rows whose inputs are equal
+                // (a keystroke then costs O(1) per unchanged bubble, not a body
+                // re-evaluation).
+                chatFontSize: AppSettings.chatFontSize
+            )
+            .equatable()
+            .id(row.message.id)
+            if let sessionID = store.selectedSessionID,
+               let summary = store.fileChangeSummary(for: sessionID, messageID: row.message.id) {
+                FileChangeCard(
+                    summary: summary,
+                    onRevert: { Task { await store.unrevert() } },
+                    onShowChanges: {
+                        openWorkPanelTab(.review)
+                        Task { await store.loadDiff() }
+                    }
+                )
+                .frame(maxWidth: contentMaxWidth, alignment: .leading)
+            }
+        }
     }
 
     /// Resolve the footer's model display name for one message. Mirrors the old

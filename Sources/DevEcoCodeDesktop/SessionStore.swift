@@ -185,6 +185,9 @@ final class SessionStore: ObservableObject {
     /// the selected session's entry; the Review panel keeps computing its own
     /// filtered totals from `diffs`.
     @Published private(set) var diffLineTotalsBySession: [String: (added: Int, deleted: Int)] = [:]
+    /// Per-session change card anchored to the last assistant reply. Keyed by
+    /// session so a background run does not repaint the selected transcript.
+    @Published private(set) var fileChangeSummaryBySession: [String: FileChangeSummary] = [:]
 
     /// Changed-file count for a session, for the sidebar badge (`0` = no badge).
     func changedFileCount(for sessionID: String) -> Int {
@@ -195,6 +198,15 @@ final class SessionStore: ObservableObject {
     /// snapshots read as zero, so the pill never appears for unchanged work.
     func diffLineTotals(for sessionID: String) -> (added: Int, deleted: Int) {
         diffLineTotalsBySession[sessionID] ?? (added: 0, deleted: 0)
+    }
+
+    /// Change card for a transcript row, if the latest diff snapshot belongs
+    /// to that reply. Keeping the message id in the summary means a new turn
+    /// does not attach the previous turn's card to itself.
+    func fileChangeSummary(for sessionID: String, messageID: String) -> FileChangeSummary? {
+        guard let summary = fileChangeSummaryBySession[sessionID],
+              summary.messageID == messageID else { return nil }
+        return summary
     }
 
     /// Single source of truth for applying a session's diff snapshot. Always
@@ -211,6 +223,15 @@ final class SessionStore: ObservableObject {
         }
         if sessionID == selectedSessionID {
             diffs = files
+            if !files.isEmpty,
+               let anchorID = messages.last(where: { $0.info.role == "assistant" })?.id {
+                fileChangeSummaryBySession[sessionID] = FileChangeSummary(
+                    messageID: anchorID,
+                    files: files
+                )
+            } else {
+                fileChangeSummaryBySession.removeValue(forKey: sessionID)
+            }
         }
     }
 
@@ -976,6 +997,7 @@ final class SessionStore: ObservableObject {
             "autoTitleInFlight": autoTitleInFlight,
             "changedFileCount": Set(changedFileCountBySession.keys),
             "diffLineTotals": Set(diffLineTotalsBySession.keys),
+            "fileChangeSummary": Set(fileChangeSummaryBySession.keys),
         ]
     }
 
@@ -1363,6 +1385,7 @@ final class SessionStore: ObservableObject {
         // whose ids happen to survive.
         changedFileCountBySession = [:]
         diffLineTotalsBySession = [:]
+        fileChangeSummaryBySession = [:]
         // The VCS working-tree listing belongs to the previous server/project
         // too. Leaving it behind paints the old server's status and diffs in the
         // new connection's VCS tab until the user re-selects a session.
@@ -3186,6 +3209,7 @@ final class SessionStore: ObservableObject {
         // longer exists must not keep a stale count alive.
         changedFileCountBySession.removeValue(forKey: id)
         diffLineTotalsBySession.removeValue(forKey: id)
+        fileChangeSummaryBySession.removeValue(forKey: id)
         // The abort counter belongs to the row too; keeping it would leak one
         // key per session that disappears without a local delete.
         abortGenerationBySession.removeValue(forKey: id)

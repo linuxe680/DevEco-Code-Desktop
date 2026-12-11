@@ -544,6 +544,19 @@ struct FileDiff: Codable, Identifiable {
     var safeDeletions: Int { safeInt(deletions ?? 0) }
 }
 
+/// One assistant-turn change summary, derived from a `session.diff` snapshot.
+/// Codex pins this card under the reply that produced the changes. The server
+/// event has no message id, so the client records the message it was attached
+/// to when the snapshot arrives.
+struct FileChangeSummary {
+    let messageID: String
+    let files: [FileDiff]
+
+    var fileCount: Int { files.count }
+    var totalAdditions: Int { files.reduce(0) { $0 + $1.safeAdditions } }
+    var totalDeletions: Int { files.reduce(0) { $0 + $1.safeDeletions } }
+}
+
 struct Part: Identifiable, Codable, Equatable {
     // Parts without a server-assigned id get a generated one at decode time.
     // A nil id would make every such part share one identity in ForEach.

@@ -71,6 +71,11 @@
 "Files changed in this session" = "Files changed in this session";
 "%lld files changed" = "%lld files changed";
 "Show file changes" = "Show file changes";
+"Edited %lld files" = "Edited %lld files";
+"Undo" = "Undo";
+"Revert the changes in this session" = "Revert the changes in this session";
+"View changes" = "View changes";
+"Show %lld more files" = "Show %lld more files";
 "Install Node.js first if it isn't already — the deveco CLI runs on Node." = "Install Node.js first if it isn't already — the deveco CLI runs on Node.";
 "Copy install command" = "Copy install command";
 "Copied" = "Copied";
