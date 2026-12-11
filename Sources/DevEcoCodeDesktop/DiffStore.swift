@@ -17,10 +17,14 @@ final class DiffStore: ObservableObject {
     @Published var isLoadingDiff = false
 
     weak var store: SessionStore?
+    /// Invalidates the `defer` of an in-flight `loadDiff` when the connection
+    /// is torn down or a newer load starts, so the spinner cannot stick on.
+    private var loadToken = 0
 
     /// Clears every VCS/diff field. Used when the server process changes so the
     /// previous project's working tree is not painted in the new connection.
     func clearAll() {
+        loadToken &+= 1
         diffs = []
         vcsStatus = []
         vcsDiffs = []
@@ -31,9 +35,11 @@ final class DiffStore: ObservableObject {
         guard let store, let api = store.api, let id = store.selectedSessionID else { return }
         guard !store.isDeleted(id) else { return }
         let generation = store.connectionGeneration
+        loadToken &+= 1
+        let token = loadToken
         isLoadingDiff = true
         defer {
-            if id == store.selectedSessionID { isLoadingDiff = false }
+            if token == loadToken { isLoadingDiff = false }
         }
         do {
             let fetched: [FileDiff] = try await api.get("session/\(id)/diff")

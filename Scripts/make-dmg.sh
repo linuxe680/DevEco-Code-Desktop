@@ -19,12 +19,14 @@ for ARCH in arm64 x86_64; do
     DMG="$BUILD_DIR/DevEco Code Desktop-$VERSION-$ARCH.dmg"
     STAGING=$(mktemp -d)
     trap 'rm -rf "$STAGING"' EXIT
-    cp -R "$APP" "$STAGING/"
+    # 安装包内统一用产品名，避免用户拖进 Applications 后得到
+    # "DevEco Code Desktop (arm64).app" 这种与 install.sh 不一致的路径。
+    cp -R "$APP" "$STAGING/DevEco Code Desktop.app"
     ln -s /Applications "$STAGING/Applications"
     hdiutil create -volname "DevEco Code Desktop ($ARCH)" \
       -srcfolder "$STAGING" -ov -format UDZO "$DMG"
     hdiutil verify "$DMG" >/dev/null
-    codesign --verify --deep --strict "$APP"
+    codesign --verify --deep --strict "$STAGING/DevEco Code Desktop.app"
     shasum -a 256 "$DMG" > "$DMG.sha256"
     DMGS+=("$DMG")
     rm -rf "$STAGING"

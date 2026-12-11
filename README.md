@@ -27,6 +27,7 @@ The build script signs with a persistent self-signed certificate (created once i
 
 **Sessions & input**
 
+- **Single window by design**: the main window opens at the usable screen frame on every launch. Closing it keeps the app alive in the menu bar; the menu-bar item, the Dock icon, ⌘K, and ⌘N all bring back the same window instead of spawning another.
 - Create (⌘N), search, rename, archive, and delete sessions; grouped by project with relative timestamps. New sessions take their title from the first prompt; placeholder titles are backfilled when loaded.
 - Enter sends (Shift+Enter newline, ⌘⏎ also sends); prompts stream live with a single generation indicator (tool, todo progress, retry reason, stalled hint, stop button).
 - **Prompt queueing**: Enter while generating queues the prompt as a removable chip; it sends automatically on idle. **Prompt history**: Option+↑/↓ recalls recent prompts.
@@ -142,6 +143,7 @@ DevEco Code Desktop 是本机 `deveco` CLI 的原生 macOS 图形客户端。应
 
 **会话与输入**
 
+- **单窗口定位**：主窗口每次启动都按可用屏幕区域铺满；关闭窗口后应用继续驻留菜单栏，点菜单栏图标、Dock 图标、⌘K 或 ⌘N 都会恢复同一个窗口，而不是再开一个。
 - 新建（⌘N）、搜索、重命名、归档、删除会话；按项目分组并显示相对时间。新会话以首条 prompt 命名，占位标题在加载时自动回填。
 - 回车发送（Shift+回车换行，⌘⏎ 也可发送）；生成状态单一指示条（当前工具、todo 进度、重试原因、卡顿提示、停止按钮）。
 - **队列**：生成中回车会把 prompt 排队（可删除的 chip），空闲后自动发送。**历史**：Option+↑/↓ 调出最近发送记录。

@@ -393,6 +393,9 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertTrue(store.pendingPermissions.isEmpty)
         XCTAssertTrue(store.attachments.isEmpty)
         XCTAssertEqual(store.draftToken, store.draftToken)
+        // Disconnect must flush the live composer before clearing it; a server
+        // restart must not drop text that has not hit the debounce yet.
+        XCTAssertEqual(AppSettings.sessionDrafts["ses_old"], "queued text")
     }
 
     func testPermissionReplyClearsPendingImmediately() throws {

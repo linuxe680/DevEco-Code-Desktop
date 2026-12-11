@@ -12,23 +12,23 @@ final class ComposerScrollTests: XCTestCase {
     // MARK: - Content height (text view itself)
 
     func testContentHeightNeverCollapsesBelowOneLine() {
-        XCTAssertEqual(ComposerHeightPolicy.contentHeight(used: 0, inset: 8), 52)
-        XCTAssertEqual(ComposerHeightPolicy.contentHeight(used: 10, inset: 8), 52)
+        XCTAssertEqual(ComposerHeightPolicy.contentHeight(used: 0, inset: 6), 38)
+        XCTAssertEqual(ComposerHeightPolicy.contentHeight(used: 10, inset: 6), 38)
     }
 
     func testContentHeightAddsInsetsAndRounding() {
         // used + inset*2 + 6
-        XCTAssertEqual(ComposerHeightPolicy.contentHeight(used: 100, inset: 8), 122)
+        XCTAssertEqual(ComposerHeightPolicy.contentHeight(used: 100, inset: 6), 118)
         // ceil() keeps a fractional layout height from clipping the last line.
-        XCTAssertEqual(ComposerHeightPolicy.contentHeight(used: 100.4, inset: 8), 123)
+        XCTAssertEqual(ComposerHeightPolicy.contentHeight(used: 100.4, inset: 6), 119)
     }
 
     func testContentHeightGrowsPastTheCap() {
         // The whole point: the text view keeps its full height even when the
         // composer stops growing.
-        XCTAssertEqual(ComposerHeightPolicy.contentHeight(used: 582, inset: 8), 604)
+        XCTAssertEqual(ComposerHeightPolicy.contentHeight(used: 582, inset: 6), 600)
         XCTAssertGreaterThan(
-            ComposerHeightPolicy.contentHeight(used: 582, inset: 8),
+            ComposerHeightPolicy.contentHeight(used: 582, inset: 6),
             ComposerHeightPolicy.maxVisible
         )
     }
@@ -41,14 +41,14 @@ final class ComposerScrollTests: XCTestCase {
     }
 
     func testVisibleHeightPassesShortContentThrough() {
-        XCTAssertEqual(ComposerHeightPolicy.visibleHeight(for: 52), 52)
-        XCTAssertEqual(ComposerHeightPolicy.visibleHeight(for: 122), 122)
+        XCTAssertEqual(ComposerHeightPolicy.visibleHeight(for: 38), 38)
+        XCTAssertEqual(ComposerHeightPolicy.visibleHeight(for: 118), 118)
     }
 
     /// The regression guard: a capped-visible draft must still leave the text
     /// view taller than the visible area, otherwise nothing scrolls.
     func testLongDraftLeavesScrollableOverflow() {
-        let content = ComposerHeightPolicy.contentHeight(used: 582, inset: 8)
+        let content = ComposerHeightPolicy.contentHeight(used: 582, inset: 6)
         let visible = ComposerHeightPolicy.visibleHeight(for: content)
         XCTAssertGreaterThan(content, visible, "text view must exceed the clip view")
         XCTAssertTrue(ComposerHeightPolicy.needsScroller(for: content))
@@ -57,17 +57,17 @@ final class ComposerScrollTests: XCTestCase {
     // MARK: - Scroller visibility
 
     func testScrollerOnlyAppearsWhenContentOverflows() {
-        XCTAssertFalse(ComposerHeightPolicy.needsScroller(for: 52))
+        XCTAssertFalse(ComposerHeightPolicy.needsScroller(for: 38))
         XCTAssertFalse(ComposerHeightPolicy.needsScroller(for: 160))
         XCTAssertTrue(ComposerHeightPolicy.needsScroller(for: 160.5))
-        XCTAssertTrue(ComposerHeightPolicy.needsScroller(for: 604))
+        XCTAssertTrue(ComposerHeightPolicy.needsScroller(for: 600))
     }
 
     func testCapBoundaryIsNotTreatedAsOverflow() {
         // Exactly at the cap the whole draft fits, so showing a scroller would
         // be a lie (and a visible track on a composer that cannot scroll).
-        let atCap = ComposerHeightPolicy.contentHeight(used: 130, inset: 8)
-        XCTAssertEqual(atCap, 152)
+        let atCap = ComposerHeightPolicy.contentHeight(used: 130, inset: 6)
+        XCTAssertEqual(atCap, 148)
         XCTAssertFalse(ComposerHeightPolicy.needsScroller(for: atCap))
     }
 }

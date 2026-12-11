@@ -383,11 +383,11 @@ struct MessageBubble: View, Equatable {
         .font(.system(size: ChatTypography.body(chatFontSize)))
         .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
         .foregroundStyle(Theme.userBubbleText)
-        .padding(.horizontal, 13)
-        .padding(.vertical, 8)
-        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(Theme.userBubbleStroke)
         )
     }
@@ -527,7 +527,7 @@ struct MessageBubble: View, Equatable {
                 actionButton(
                     copied ? "checkmark" : "doc.on.doc",
                     help: NSLocalizedString("Copy message", comment: ""),
-                    tint: copied ? Color.green : Color.secondary
+                    tint: copied ? Color.primary : Color.secondary
                 ) {
                     copyMessage()
                 }
@@ -738,6 +738,7 @@ private struct StreamingTextView: View {
             } else if !searchQuery.isEmpty,
                       let attributed = highlightedAttributedString(plainContent, query: searchQuery) {
                 Text(attributed)
+                    .tracking(ChatTypography.tracking)
                     .font(.system(size: ChatTypography.body(chatFontSize)))
                     .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
                     .textSelection(.enabled)
@@ -760,6 +761,7 @@ private struct StreamingTextView: View {
         if !searchQuery.isEmpty,
            let attributed = highlightedAttributedString(text, query: searchQuery) {
             Text(attributed)
+                .tracking(ChatTypography.tracking)
                 .font(.system(size: ChatTypography.body(chatFontSize)))
                 .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
                 .textSelection(.enabled)
@@ -767,6 +769,7 @@ private struct StreamingTextView: View {
                 .frame(minHeight: 44, alignment: .topLeading)
         } else {
             Text(text)
+                .tracking(ChatTypography.tracking)
                 .font(.system(size: ChatTypography.body(chatFontSize)))
                 .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
                 .textSelection(.enabled)

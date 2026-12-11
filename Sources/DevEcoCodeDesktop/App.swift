@@ -24,6 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let store {
             menuBarIcon = MenuBarIcon(server: server, store: store)
         }
+        // Closing the window then quitting can make macOS restore a "no
+        // windows" state on the next launch. This is a single-window product,
+        // so always bring the main window back.
+        ensureMainWindowVisible(after: 1.2)
         AppSettings.applyAppearanceOverride()
         // Some macOS versions create the process-wide URL cache before the
         // first request. Replacing it with a memory-only cache prevents
@@ -43,6 +47,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let icon = NSImage(contentsOf: url) else { return }
                 await MainActor.run { NSApp.applicationIconImage = icon }
             }
+        }
+    }
+
+    private func ensureMainWindowVisible(after delay: TimeInterval, attempt: Int = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            if WindowAccessor.hasVisibleWindow { return }
+            if WindowAccessor.openMainWindow() { return }
+            guard attempt < 3 else { return }
+            self.ensureMainWindowVisible(after: 0.5, attempt: attempt + 1)
         }
     }
 
@@ -92,12 +106,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
+    /// Dock-icon click with no visible window must bring the single window
+    /// back (or recreate it after it was closed).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { WindowAccessor.openMainWindow() }
+        return true
+    }
+
     @objc private func newSessionFromDock() {
+        NSApp.activate(ignoringOtherApps: true)
+        WindowAccessor.openMainWindow()
         store?.createSession()
     }
 
     @objc private func quickSwitchFromDock() {
-        NotificationCenter.postToKeyWindow(.openQuickSwitch)
+        NSApp.activate(ignoringOtherApps: true)
+        WindowAccessor.performInMainWindow(.openQuickSwitch)
     }
 }
 
@@ -111,6 +135,7 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         Task { @MainActor in
             if let sessionID, !sessionID.isEmpty {
                 NSApp.activate(ignoringOtherApps: true)
+                WindowAccessor.openMainWindow()
                 store?.select(sessionID)
             }
             completionHandler()
@@ -147,6 +172,33 @@ private struct ServerCommands: Commands {
     }
 }
 
+/// Publishes SwiftUI's `openWindow` action to `WindowAccessor` so the menu-bar
+/// item and the Dock can recreate the main window after it was closed.
+private struct WindowOpenActionInstaller: View {
+    var body: some View {
+        if #available(macOS 13.0, *) {
+            WindowOpenActionInstallerModern()
+        } else {
+            Color.clear.frame(width: 0, height: 0)
+        }
+    }
+}
+
+@available(macOS 13.0, *)
+private struct WindowOpenActionInstallerModern: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onAppear {
+                WindowAccessor.installOpenAction {
+                    openWindow(id: "main")
+                }
+            }
+    }
+}
+
 @main
 struct DevEcoCodeDesktopApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -173,58 +225,63 @@ struct DevEcoCodeDesktopApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             ContentView()
                 .environmentObject(appDelegate.server)
                 .environmentObject(store)
                 .environmentObject(providers)
                 .environmentObject(tooling)
                 .frame(minWidth: 940, minHeight: 620)
+                .background(WindowOpenActionInstaller())
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
-            CommandGroup(after: .newItem) {
-                // WindowGroup's own "New Window" already owns ⌘N on macOS 12;
-                // giving New Session the same key made ⌘N create an empty
-                // window instead. Use a distinct shortcut for new sessions.
-                Button(NSLocalizedString("New Session", comment: "")) { store.createSession() }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
+            // Single-window product: replace the default New group so
+            // WindowGroup's "New Window" (⌘N) disappears. ⌘N now creates a
+            // session inside the one main window.
+            CommandGroup(replacing: .newItem) {
+                Button(NSLocalizedString("New Session", comment: "")) {
+                    WindowAccessor.openMainWindow()
+                    store.createSession()
+                }
+                .keyboardShortcut("n", modifiers: .command)
                 Button(NSLocalizedString("Next Unread Session", comment: "")) {
+                    WindowAccessor.openMainWindow()
                     store.selectNextUnreadSession()
                 }
                 .keyboardShortcut("u", modifiers: [.command, .option])
                 Button(NSLocalizedString("Quick Switch…", comment: "")) {
-                    NotificationCenter.postToKeyWindow(.openQuickSwitch)
+                    WindowAccessor.performInMainWindow(.openQuickSwitch)
                 }
                 .keyboardShortcut("k", modifiers: .command)
                 Button(NSLocalizedString("Command Palette…", comment: "")) {
-                    NotificationCenter.postToKeyWindow(.openQuickSwitch)
+                    WindowAccessor.performInMainWindow(.openQuickSwitch)
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button(NSLocalizedString("Choose Project Folder…", comment: "")) { appDelegate.server.chooseFolder() }
                 Divider()
                 Button(NSLocalizedString("Find in Conversation", comment: "")) {
-                    NotificationCenter.postToKeyWindow(.openConversationSearch)
+                    WindowAccessor.performInMainWindow(.openConversationSearch)
                 }
                 .keyboardShortcut("f", modifiers: .command)
                 Button(NSLocalizedString("Toggle Sidebar", comment: "")) {
-                    NotificationCenter.postToKeyWindow(.toggleSidebar)
+                    WindowAccessor.performInMainWindow(.toggleSidebar)
                 }
                 .keyboardShortcut("b", modifiers: .command)
                 Button(NSLocalizedString("Scroll to Top", comment: "")) {
-                    NotificationCenter.postToKeyWindow(.scrollTranscriptToTop)
+                    WindowAccessor.performInMainWindow(.scrollTranscriptToTop)
                 }
                 .keyboardShortcut(.upArrow, modifiers: .command)
                 Button(NSLocalizedString("Scroll to Bottom", comment: "")) {
-                    NotificationCenter.postToKeyWindow(.scrollTranscriptToBottom)
+                    WindowAccessor.performInMainWindow(.scrollTranscriptToBottom)
                 }
                 .keyboardShortcut(.downArrow, modifiers: .command)
                 Button(NSLocalizedString("Review File Changes", comment: "")) {
-                    NotificationCenter.postToKeyWindow(.openWorkPanel)
+                    WindowAccessor.performInMainWindow(.openWorkPanel)
                 }
                 .keyboardShortcut("j", modifiers: .command)
                 Button(NSLocalizedString("Export Session…", comment: "")) {
-                    NotificationCenter.postToKeyWindow(.exportSelectedSession)
+                    WindowAccessor.performInMainWindow(.exportSelectedSession)
                 }
                 Divider()
                 Button(NSLocalizedString("Stop Generating", comment: "")) {

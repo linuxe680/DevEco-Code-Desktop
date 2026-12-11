@@ -70,7 +70,7 @@ struct SectionSwitcher: View {
         HStack(spacing: 2) {
             ForEach(AppSection.allCases) { item in
                 Button {
-                    withAnimation(.easeOut(duration: 0.12)) {
+                    withAnimation(.easeOut(duration: 0.15)) {
                         selection = item
                     }
                 } label: {

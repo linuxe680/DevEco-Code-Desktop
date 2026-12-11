@@ -1368,6 +1368,8 @@ final class SessionStore: ObservableObject {
     }
 
     func disconnect() {
+        // Persist the live composer before the state below clears it.
+        flushDrafts()
         api = nil
         eventStream.disconnect()
         // In-flight responses from the old server must not repopulate the UI
@@ -1418,7 +1420,10 @@ final class SessionStore: ObservableObject {
         questionDrafts = [:]
         unreadSessionIDs = []
         todos = []
-        diffs = []
+        // Clears the diff list and invalidates any in-flight `loadDiff`, whose
+        // `defer` would otherwise leave the Review spinner stuck on because
+        // `selectedSessionID` is nil by the time it completes.
+        diffStore.clearAll()
         childSessions = []
         retryInfoBySession = [:]
         vcsBranch = nil
@@ -1661,6 +1666,12 @@ final class SessionStore: ObservableObject {
 
     /// Flushes pending draft text before the process exits.
     func flushDrafts() {
+        // The debounce may not have fired yet, and `disconnect()` clears the
+        // composer. Capture the live text first so a restart or server drop
+        // cannot discard what is currently on screen.
+        if let id = selectedSessionID {
+            draftsBySession[id] = draft
+        }
         persistDrafts()
     }
 

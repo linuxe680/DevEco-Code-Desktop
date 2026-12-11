@@ -113,11 +113,11 @@ struct StarterPromptButton: View {
         Button(action: action) {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 32, height: 32)
-                    .background(Theme.refinedIconFill)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(hovered ? Theme.hoverFill : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -132,17 +132,13 @@ struct StarterPromptButton: View {
 
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 12))
-                    .foregroundStyle(hovered ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(hovered ? Color.accentColor : Color.secondary.opacity(0.55))
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 11)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovered ? Theme.refinedIconFill : Theme.refinedCardFill)
-            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(hovered ? Theme.refinedHoverStroke : Theme.refinedCardStroke)
-            )
+            .background(hovered ? Theme.hoverFill : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -203,7 +199,7 @@ struct ChatInput: NSViewRepresentable {
         textView.isSelectable = true
         textView.drawsBackground = false
         textView.font = .systemFont(ofSize: ChatTypography.body(fontSize))
-        textView.textContainerInset = NSSize(width: 4, height: 8)
+        textView.textContainerInset = NSSize(width: 4, height: 6)
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(
             width: 480,
@@ -333,7 +329,11 @@ struct ChatInput: NSViewRepresentable {
 /// split explicit and testable without an `NSTextView`.
 enum ComposerHeightPolicy {
     /// Collapsed height of a single-line composer.
-    static let minVisible: CGFloat = 52
+    /// A 14pt line is ~21pt tall; 38 leaves the 6pt insets plus a little
+    /// breathing room. The old 52pt gave a one-line draft a 31pt dead gap
+    /// below the baseline, which read as an oversized, misaligned box next
+    /// to Codex's compact 22pt input row.
+    static let minVisible: CGFloat = 38
     /// Height at which the composer stops growing and starts scrolling.
     static let maxVisible: CGFloat = 160
 

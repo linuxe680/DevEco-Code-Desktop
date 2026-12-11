@@ -497,10 +497,13 @@ private struct MarkdownProseView: View {
             if !highlightQuery.isEmpty,
                let highlighted = highlightedAttributedString(text, query: highlightQuery) {
                 Text(highlighted)
+                    .tracking(ChatTypography.tracking)
             } else if let attributed = cachedInline(text, size: size, weight: weight) {
                 Text(attributed)
+                    .tracking(ChatTypography.tracking)
             } else {
                 Text(text)
+                    .tracking(ChatTypography.tracking)
             }
         }
         .font(.system(size: size, weight: weight))
@@ -612,7 +615,7 @@ private struct CodeBlockView: View {
                     .padding(10)
             }
         }
-        .background(Color.primary.opacity(0.06))
+        .background(Theme.subtleFill)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)

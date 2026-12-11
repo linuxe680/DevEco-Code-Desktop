@@ -35,8 +35,10 @@ struct LinkText: View {
         Group {
             if links.isEmpty && searchQuery.isEmpty {
                 Text(text)
+                    .tracking(ChatTypography.tracking)
             } else {
                 Text(buildAttributed(links))
+                    .tracking(ChatTypography.tracking)
                     .environment(\.openURL, OpenURLAction { url in
                         NSWorkspace.shared.open(url)
                         return .handled

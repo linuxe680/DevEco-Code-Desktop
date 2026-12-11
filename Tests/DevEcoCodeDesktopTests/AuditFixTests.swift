@@ -159,7 +159,7 @@ final class AuditFixTests: XCTestCase {
         let attributed = CodeHighlighter.highlight(code, language: "swift")
 
         var keywordCount = 0
-        for run in attributed.runs where run.foregroundColor == Color.purple {
+        for run in attributed.runs where run.foregroundColor == Theme.syntaxKeyword {
             if String(attributed[run.range].characters) == "let" { keywordCount += 1 }
         }
         XCTAssertEqual(keywordCount, 3, "every `let` must keep its keyword colour")

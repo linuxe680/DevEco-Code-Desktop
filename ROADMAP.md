@@ -652,3 +652,31 @@ v0.2 完成情况：M1 全部落地（审批三档实测否决，见上）；M2 
 - 工具条 `toolbarButton` 与多数带文案的 Button/Menu 已有可读标签，未重复添加；`Text` 型菜单项本身可读。
 - 说明：无障碍无法在本环境用 VoiceOver 实测，改动均为附加的 `.accessibilityLabel` 修饰符（零逻辑改动），以 build + 全量测试兜底。
 - **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **539/539** 通过；`git diff --check` 干净。
+
+# 第二十二轮（2026-12-10）：DiffStore 子 store（SessionStore 拆分第二刀）
+
+- `diffs` / `vcsStatus` / `vcsDiffs` / `isLoadingDiff` 与 `loadDiff` / `loadVCS` / `applyVCSPatch` 迁入 `DiffStore`；`SessionStore` 保留透传并转发 `objectWillChange`，观察语义不变。
+- `DiffStore` 用 `weak var store` 回引，避免与 `SessionStore` 形成循环引用；所有异步回调继续用 `connectionGeneration` / `api === store.api` / 选中会话 / 项目目录做陈旧响应拦截。
+- 新增 `DiffStoreTests`（3 条）。
+- **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **542/542** 通过。
+
+# 第二十三轮（2026-12-10）：单窗口定位 · 启动铺满 · 菜单栏恢复 · 草稿落盘
+
+- **单窗口**：`CommandGroup(replacing: .newItem)` 去掉系统「新建窗口」，⌘N 改为在唯一主窗口内新建会话；`WindowAccessor` 记录唯一主窗口，出现第二个窗口时关闭旧窗口，并 `tabbingMode = .disallowed`。File 菜单只剩「新建会话」，实测 ⌘N 后窗口数保持 1。
+- **启动铺满**：删除 `com.deveco.windowDidApplyInitialFill` 这个「一生只铺满一次」的 UserDefaults 门闩。此前首次启动后永久跳过填充，用户手动缩小或系统恢复旧 frame 后，后续启动一直保持小窗。现在每次启动按 `NSScreen.visibleFrame` 铺满（实测 3200×1694）。
+- **启动最小化**：macOS 状态恢复可能把主窗口恢复成最小化，看起来像没启动。`enforceSingleWindow` 现在会 `deminiaturize`，实测「最小化 → 退出 → 重开」后窗口可见且铺满。
+- **关闭后恢复**：关闭最后一个窗口会销毁 SwiftUI 场景，`newWindowForTab:` 在禁用标签页后是空操作。新增 `openWindow` 桥接（macOS 13+，12 走原回退），菜单栏图标 / Dock 图标 / `open -a` 均可重建唯一主窗口。`focusMainWindow()` 现在以 `isVisible` 为准，关闭但尚未释放的窗口不会再被误判为“已恢复”；失败时清掉弱引用并走 `openWindow`。
+- **启动无窗口兜底**：若 macOS 把“关闭窗口后退出”恢复成无窗口状态，`applicationDidFinishLaunching` 会在 1.2s 后检查并按需重建主窗口（最多重试 3 次），保证打开软件一定有窗口。
+- **命令不丢**：窗口关闭时从菜单栏或应用菜单触发的「快速切换…」原先会在窗口重建前 post 通知，因没有接收者而丢失。新增 `WindowAccessor.pendingCommands` 队列，`ContentView.onAppear` 重放；⌘K / ⌘F / ⌘B / ⌘J / 导出等菜单命令统一走 `performInMainWindow`。
+- **草稿落盘**：`disconnect()` 先 `flushDrafts()`，`flushDrafts()` 先捕获当前 `draft` 再持久化。此前 400ms 防抖未触发时断线/退出会丢最后一段输入；新增回归断言断线后 `sessionDrafts["ses_old"] == "queued text"`。
+- **Diff 加载态收口**：`DiffStore.clearAll()` 此前是死代码，断线时若 `loadDiff` 请求在途，`defer` 因 `selectedSessionID` 已置空而不会复位 `isLoadingDiff`，Review 面板会一直转圈。现在 `disconnect()` 走 `clearAll()`，并用 `loadToken` 让旧请求的 `defer` 失效。
+- **文档**：README 明确「单窗口定位」；ROADMAP 记录本轮取舍，不再把多窗口当缺陷。
+- **验证**：`swift build` 零警告；`swift test --disable-sandbox --filter '.*'` **542/542** 通过；`plutil -lint` 两个 strings 通过；`git diff --check` 干净。GUI 实测：铺满、单窗口、⌘N、关闭/最小化/隐藏后的菜单栏与 Dock 恢复、窗口关闭时 ⌘K 与菜单栏快速切换均正常。
+
+## 打包实测（2026-12-10）
+
+- 产物：`build/DevEco Code Desktop-0.5.31-arm64.dmg`（2.0 MB，SHA256 `cebc416c…dad4b`）、`-x86_64.dmg`（2.2 MB，SHA256 `66fe930e…8abae`），均为 `0.5.31 (34)`、`LSMinimumSystemVersion 12.0`、本地开发证书签名、未公证。
+- 校验：两个 DMG `hdiutil verify` 通过；挂载后为统一的 `DevEco Code Desktop.app` + `Applications` 软链；`codesign --verify --deep --strict` 通过；`lipo -archs` 分别为 `arm64` / `x86_64`。
+- 运行：arm64 包启动后 `deveco serve` 监听 4096、`/global/health` 200；x86_64 包在 Rosetta 下启动并监听 4098、健康检查 200。
+- GUI（从挂载 DMG 直接启动）：单窗口铺满 3200×1694；File 菜单无「新建窗口」；⌘N 只新建会话不增窗口；关闭窗口后菜单栏图标可恢复；最小化后菜单栏图标可 `deminiaturize`；窗口关闭时 ⌘K 能重建窗口并弹出命令面板；「关闭窗口 → 退出 → 重开」由启动兜底恢复为可见铺满窗口。
+- 安装脚本：`registered_app_paths` 过滤已不存在的路径，避免挂载/卸载 DMG 后残留的 LaunchServices 僵尸登记让「只允许一份」检查误报。

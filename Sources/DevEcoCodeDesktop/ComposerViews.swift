@@ -76,23 +76,19 @@ struct ComposerSendButton: View {
         } label: {
             Image(systemName: store.isSending ? "stop.fill" : "arrow.up")
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 28, height: 28)
+                .foregroundStyle(store.isSending ? Color.primary : Color.black.opacity(0.85))
+                .frame(width: 26, height: 26)
                 .background(
                     Circle().fill(
                         store.isSending
-                            ? Color.red.opacity(0.9)
-                            // Brand purple instead of an inverted primary disc:
-                            // the send affordance now belongs to the same
-                            // accent family as the user bubble and identity
-                            // mark, instead of reading as neutral chrome.
-                            : Theme.brandPurple.opacity(canSend ? 1 : 0.35)
+                            ? Color.primary.opacity(0.85)
+                            : Color.primary.opacity(canSend ? 0.85 : 0.18)
                     )
                 )
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .padding(.leading, 8)
+        .padding(.leading, 4)
         .keyboardShortcut(.return, modifiers: .command)
         .disabled(!canSend && !store.isSending)
         .help(store.isSending

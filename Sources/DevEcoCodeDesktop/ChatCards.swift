@@ -21,7 +21,7 @@ struct ContextMeter: View {
         guard let ratio else { return .secondary }
         if ratio > 0.85 { return .red }
         if ratio > 0.6 { return .orange }
-        return .blue
+        return .secondary
     }
 
     var body: some View {
@@ -29,13 +29,13 @@ struct ContextMeter: View {
             if let limit, limit > 0, let ratio {
                 ZStack {
                     Circle()
-                        .stroke(Color.primary.opacity(0.14), lineWidth: 3)
+                        .stroke(Color.primary.opacity(0.12), lineWidth: 2.5)
                     Circle()
                         .trim(from: 0, to: max(ratio, 0.001))
-                        .stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
-                .frame(width: 16, height: 16)
+                .frame(width: 14, height: 14)
                 .animation(.easeOut(duration: 0.3), value: ratio)
                 Text("\(compactTokenCount(used)) / \(compactTokenCount(limit)) · \(Int((ratio * 100).rounded()))%")
                     .foregroundStyle(tint)
@@ -48,7 +48,7 @@ struct ContextMeter: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .font(.system(size: 12))
+        .font(.system(size: 11))
         .contentShape(Rectangle())
         .onTapGesture {
             showDetails.toggle()
@@ -1145,14 +1145,14 @@ func colorizedDiff(_ patch: String) -> AttributedString {
         let text = String(line)
         var segment = AttributedString(text + "\n")
         if text.hasPrefix("@@") {
-            segment.foregroundColor = .blue
+            segment.foregroundColor = Theme.diffMeta
         } else if text.hasPrefix("+++ ") || text.hasPrefix("--- ") {
             // Unified-diff file headers, not added/removed content.
-            segment.foregroundColor = .secondary
+            segment.foregroundColor = Theme.diffMeta
         } else if text.hasPrefix("+") {
-            segment.foregroundColor = .green
+            segment.foregroundColor = Theme.diffAdded
         } else if text.hasPrefix("-") {
-            segment.foregroundColor = .red
+            segment.foregroundColor = Theme.diffRemoved
         }
         result += segment
     }
@@ -1299,7 +1299,7 @@ struct QuestionBanner: View {
     @EnvironmentObject var store: SessionStore
     let request: UserQuestionRequest
 
-    private let contentMaxWidth: CGFloat = 760
+    private let contentMaxWidth: CGFloat = 672
 
     @AppStorage(AppSettings.Keys.chatFontSize)
     private var chatFontSize = 14.0
@@ -1447,13 +1447,12 @@ struct QuestionBanner: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(selected ? Theme.refinedIconFill : Theme.refinedSurfaceFill)
+                    .fill(selected ? Theme.refinedSurfaceFill : Color.clear)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(selected ? Theme.refinedSelectedStroke : Theme.refinedSurfaceStroke, lineWidth: selected ? 2 : 1)
+                    .strokeBorder(selected ? Theme.softStroke : Theme.hairline, lineWidth: 1)
             }
-            .shadow(color: selected ? Theme.refinedSelectedShadow : .clear, radius: 6, y: 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

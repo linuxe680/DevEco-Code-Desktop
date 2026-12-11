@@ -5,9 +5,9 @@ import SwiftUI
 /// strings, keywords, numbers. Good enough for a chat transcript — this is
 /// not an IDE-grade highlighter.
 enum CodeHighlighter {
-    private static let stringColor = Color(red: 0.80, green: 0.32, blue: 0.16)
-    private static let keywordColor = Color.purple
-    private static let numberColor = Color.teal
+    private static let stringColor = Theme.syntaxString
+    private static let keywordColor = Theme.syntaxKeyword
+    private static let numberColor = Theme.syntaxLiteral
     /// Streaming produces one distinct code snapshot per delta. Bound the
     /// cache in both dimensions so an unclosed fence cannot pin every prefix
     /// of a growing code block until the system runs out of memory.
@@ -79,12 +79,12 @@ enum CodeHighlighter {
         }
 
         if usesBlockComments(lang) {
-            add(#"/\*(?s:.*?)\*/"#, Color.secondary)
+            add(#"/\*(?s:.*?)\*/"#, Theme.syntaxComment)
         }
         if usesHashComments(lang) {
-            add(#"#[^\n]*"#, Color.secondary)
+            add(#"#[^\n]*"#, Theme.syntaxComment)
         } else {
-            add(#"//[^\n]*"#, Color.secondary)
+            add(#"//[^\n]*"#, Theme.syntaxComment)
         }
         // Quoted strings must not span lines. `[^"\\]` also matches a newline,
         // so one unterminated quote (exactly what a user pastes when reporting

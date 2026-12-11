@@ -100,7 +100,8 @@ final class MenuBarIcon {
 
     @objc private func activate() {
         NSApp.activate(ignoringOtherApps: true)
-        if NSApp.windows.allSatisfy({ !$0.isVisible }) {
+        if !WindowAccessor.openMainWindow(),
+           NSApp.windows.allSatisfy({ !$0.isVisible }) {
             NSApp.sendAction(#selector(NSApplication.newWindowForTab(_:)), to: nil, from: nil)
         }
     }
@@ -111,8 +112,8 @@ final class MenuBarIcon {
     }
 
     @objc private func quickSwitch() {
-        activate()
-        NotificationCenter.postToKeyWindow(.openQuickSwitch)
+        NSApp.activate(ignoringOtherApps: true)
+        WindowAccessor.performInMainWindow(.openQuickSwitch)
     }
 
     @objc private func toggleServer() {

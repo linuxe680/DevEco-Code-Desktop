@@ -11,8 +11,9 @@ struct ChatView: View {
     @EnvironmentObject var providers: ProviderStore
     @EnvironmentObject var server: ServerManager
 
-    /// Keep the conversation readable on wide displays; Codex-style centered column.
-    private let contentMaxWidth: CGFloat = 740
+    /// Codex renders chat at 42rem (672px). The old 740px let paragraphs run
+    /// past a comfortable 80–90 character measure on a 16" display.
+    private let contentMaxWidth: CGFloat = 672
     /// Stable scroll target for the inline failure card at the transcript tail.
     private static let inlineErrorAnchor = "inline-error-anchor"
 
@@ -298,7 +299,7 @@ struct ChatView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .animation(.easeOut(duration: 0.14), value: showSearch)
+        .animation(.easeOut(duration: 0.15), value: showSearch)
         .onAppear {
             MarkdownCache.configure()
             ImageCache.configure()
@@ -333,7 +334,7 @@ struct ChatView: View {
             AppChromeControls()
         }
         .padding(.horizontal, 14)
-        .frame(height: 52)
+        .frame(height: 46)
     }
 
     /// Full-area empty state: opaque so the input underneath is clearly not
@@ -564,7 +565,7 @@ struct ChatView: View {
                 }
             }
         }
-        .frame(maxWidth: 680, alignment: .leading)
+        .frame(maxWidth: 672, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
         .padding(.top, 64)
     }
@@ -795,8 +796,7 @@ struct ChatView: View {
                 }
             }
             .font(.system(size: ChatTypography.meta(chatFontSize), weight: .medium))
-            .foregroundStyle(.primary)
-            .padding(.vertical, 3)
+            .foregroundStyle(.secondary)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1088,8 +1088,7 @@ struct ChatView: View {
             Text(selectedEffortLabel)
                 .lineLimit(1)
                 .font(.system(size: ChatTypography.meta(chatFontSize), weight: .medium))
-                .foregroundStyle(.primary)
-                .padding(.vertical, 3)
+                .foregroundStyle(.secondary)
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
@@ -1118,7 +1117,6 @@ struct ChatView: View {
                 .lineLimit(1)
                 .font(.system(size: ChatTypography.meta(chatFontSize)))
                 .foregroundStyle(store.accessMode == .allowAll ? Color.orange : Color.secondary)
-                .padding(.vertical, 3)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -1144,10 +1142,10 @@ struct ChatView: View {
                 .padding(.vertical, 7)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.blue)
+        .foregroundStyle(.primary)
         .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.blue.opacity(0.45)))
-        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+        .overlay(Capsule().stroke(Theme.softStroke))
+        .shadow(color: Theme.composerShadow, radius: 6, y: 2)
         .padding(.bottom, 14 + queuedPromptsInset)
         .help(NSLocalizedString("Back to latest", comment: ""))
     }
@@ -1517,10 +1515,9 @@ struct ChatView: View {
                         .foregroundStyle(Color.accentColor)
                         .disabled(store.isCompacting || store.isSending)
                     }
-                    .foregroundStyle(.orange)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .frame(maxWidth: contentMaxWidth)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 24)
@@ -1600,7 +1597,7 @@ struct ChatView: View {
                                       store.send()
                                   })
                         .padding(.horizontal, 12)
-                        .padding(.top, 7)
+                        .padding(.top, 4)
 
                     HStack(spacing: 8) {
                         Button {
@@ -1609,7 +1606,7 @@ struct ChatView: View {
                             Image(systemName: "plus")
                                 .font(.system(size: 16, weight: .regular))
                                 .foregroundStyle(.secondary)
-                                .frame(width: 24, height: 24)
+                                .frame(width: 26, height: 26)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -1628,18 +1625,19 @@ struct ChatView: View {
                         }
                         ComposerSendButton(composer: store.composer)
                     }
-                    .padding(.leading, 12)
-                    .padding(.trailing, 9)
-                    .padding(.top, 1)
-                    .padding(.bottom, 8)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 2)
+                    .padding(.bottom, 10)
                 }
                 .background(Theme.composerFill)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .stroke(dragHover ? Color.accentColor : Theme.softStroke, lineWidth: dragHover ? 2 : 1)
                 )
-                .shadow(color: Theme.composerShadow, radius: 12, y: 4)
+                .shadow(color: Theme.composerShadow, radius: 0, y: 0)
+                .shadow(color: Theme.composerShadow, radius: 4, y: 2)
+                .shadow(color: Theme.composerGlow, radius: 40, y: 8)
                 .frame(maxWidth: contentMaxWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 24)

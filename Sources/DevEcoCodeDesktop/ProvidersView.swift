@@ -21,7 +21,7 @@ struct ProvidersView: View {
             }
             .padding(.leading, 84)
             .padding(.trailing, 14)
-            .frame(height: 52)
+            .frame(height: 46)
 
             HStack {
                 Text(NSLocalizedString("Models & Providers", comment: "")).font(.title2.weight(.semibold))
@@ -147,7 +147,8 @@ struct ProvidersView: View {
                                         .font(.caption2)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(Color.purple.opacity(0.18))
+                                        .foregroundStyle(.secondary)
+                                        .background(Theme.chipFill)
                                         .clipShape(Capsule())
                                 }
                                 Text(String(

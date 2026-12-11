@@ -28,10 +28,22 @@ extension NotificationCenter {
     }
 }
 
-private struct WindowAccessor: NSViewRepresentable {
+struct WindowAccessor: NSViewRepresentable {
     let onWindow: (NSWindow?) -> Void
 
-    nonisolated private static let didApplyInitialFillKey = "com.deveco.windowDidApplyInitialFill"
+    /// The single main window. A second `WindowGroup` window is closed as soon
+    /// as it appears so the app stays single-window even if macOS restores an
+    /// old multi-window state or a window is opened through another path.
+    @MainActor private static weak var activeMainWindow: NSWindow?
+    /// SwiftUI's `openWindow` action, installed by a zero-size view inside the
+    /// scene. It is the only reliable way to recreate the scene after the user
+    /// closes the last window (tabbing is disabled, so `newWindowForTab:` is a
+    /// no-op).
+    @MainActor private static var openWindowAction: (() -> Void)?
+    /// Window-scoped commands issued while no window exists. They are replayed
+    /// by `ContentView.onAppear`; posting them immediately would reach no
+    /// receiver and silently do nothing.
+    @MainActor private static var pendingCommands: [Notification.Name] = []
 
     private final class AccessorView: NSView {
         weak var configuredWindow: NSWindow?
@@ -39,13 +51,20 @@ private struct WindowAccessor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let view = AccessorView(frame: .zero)
-        DispatchQueue.main.async { onWindow(view.window) }
+        DispatchQueue.main.async {
+            onWindow(view.window)
+            if let window = view.window {
+                Self.enforceSingleWindow(window)
+            }
+        }
+        // Fill the usable screen for the main window. This used to be gated by
+        // a UserDefaults flag, which made it a once-in-a-lifetime fill: after
+        // the first launch the window always restored its old (often smaller)
+        // frame. Stray second windows are closed by `enforceSingleWindow`.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak view] in
             guard let window = view?.window,
-                  !UserDefaults.standard.bool(forKey: Self.didApplyInitialFillKey)
-            else { return }
+                  !window.styleMask.contains(.fullScreen) else { return }
             window.setFrame(Self.fillFrame(for: window), display: true)
-            UserDefaults.standard.set(true, forKey: Self.didApplyInitialFillKey)
         }
         return view
     }
@@ -67,6 +86,67 @@ private struct WindowAccessor: NSViewRepresentable {
             width: max(minSize.width, visible.width),
             height: max(minSize.height, visible.height)
         )
+    }
+
+    @MainActor private static func enforceSingleWindow(_ window: NSWindow) {
+        if let previous = activeMainWindow, previous !== window {
+            previous.close()
+        }
+        activeMainWindow = window
+        window.tabbingMode = .disallowed
+        // macOS state restoration can bring the main window back minimized,
+        // which looks like the app failed to launch. Always show it.
+        if window.isMiniaturized { window.deminiaturize(nil) }
+    }
+
+    /// Brings the single main window back from minimized/hidden state.
+    /// Returns false when no main window has been created yet.
+    @MainActor static func focusMainWindow() -> Bool {
+        guard let window = activeMainWindow else { return false }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        // A closed-but-not-yet-deallocated window still exists here, but
+        // `makeKeyAndOrderFront` may not bring it back. Report the truth so
+        // the caller can fall through to `openWindow` and recreate the scene.
+        return window.isVisible
+    }
+
+    @MainActor static func installOpenAction(_ action: @escaping () -> Void) {
+        openWindowAction = action
+    }
+
+    /// Brings the main window back, recreating it when the user closed it.
+    /// Returns false only when the scene has not installed its action yet.
+    @MainActor @discardableResult static func openMainWindow() -> Bool {
+        if focusMainWindow() { return true }
+        activeMainWindow = nil
+        guard let openWindowAction else { return false }
+        openWindowAction()
+        return true
+    }
+
+    /// Runs a window-scoped command, recreating the main window first when the
+    /// user closed it.
+    @MainActor static func performInMainWindow(_ name: Notification.Name) {
+        if focusMainWindow() {
+            NotificationCenter.postToKeyWindow(name)
+            return
+        }
+        pendingCommands.append(name)
+        if !openMainWindow() {
+            pendingCommands.removeLast()
+        }
+    }
+
+    @MainActor static func consumePendingCommands() -> [Notification.Name] {
+        defer { pendingCommands = [] }
+        return pendingCommands
+    }
+
+    /// True when the single main window is on screen (minimized does not count).
+    @MainActor static var hasVisibleWindow: Bool {
+        if activeMainWindow?.isVisible == true { return true }
+        return NSApp.windows.contains { $0.isVisible && !($0 is NSPanel) }
     }
 
 }
@@ -92,7 +172,7 @@ struct ContentView: View {
                     HSplitView {
                         if !sidebarHidden {
                             SessionListView(section: $section)
-                                .frame(minWidth: 230, idealWidth: 270, maxWidth: 330)
+                                .frame(minWidth: 240, idealWidth: 275, maxWidth: 300)
                         }
                         ChatView(
                             showSearch: $showSearch,
@@ -255,7 +335,19 @@ struct ContentView: View {
         .onChange(of: store.pendingQuestions.count) { _ in
             updateDockBadge()
         }
-        .onAppear { updateDockBadge() }
+        .onAppear {
+            updateDockBadge()
+            // Commands issued while the window was closed (menu-bar quick
+            // switch, Dock menu) could not reach a view; replay them now.
+            let pending = WindowAccessor.consumePendingCommands()
+            if !pending.isEmpty {
+                DispatchQueue.main.async {
+                    for name in pending {
+                        NotificationCenter.default.post(name: name, object: nil)
+                    }
+                }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             updateDockBadge()
         }

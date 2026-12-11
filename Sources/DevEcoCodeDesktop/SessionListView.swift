@@ -61,7 +61,7 @@ struct SessionListView: View {
             }
             .padding(.leading, 84)
             .padding(.trailing, 12)
-            .frame(height: 52)
+            .frame(height: 46)
 
             HStack(spacing: 8) {
                 Text(NSLocalizedString("Chats", comment: ""))
@@ -125,8 +125,8 @@ struct SessionListView: View {
                     .iconTooltip(NSLocalizedString("Clear search", comment: ""))
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
             .background(Theme.chipFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .padding(.horizontal, 11)
             .padding(.bottom, 10)
@@ -266,7 +266,7 @@ struct SessionListView: View {
         .foregroundStyle(.tertiary)
         .textCase(nil)
         .padding(.horizontal, 10)
-        .padding(.top, 12)
+        .padding(.top, 8)
         .padding(.bottom, 4)
         .background(Theme.sidebarFill)
         .help(group.path)
@@ -279,7 +279,7 @@ struct SessionListView: View {
             .textCase(nil)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
-            .padding(.top, 12)
+            .padding(.top, 8)
             .padding(.bottom, 4)
             .background(Theme.sidebarFill)
     }
@@ -338,14 +338,24 @@ struct SessionListView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
             .background(
                 selected
                     ? Theme.refinedSelectedFill
                     : (hovered ? Theme.hoverFill : Color.clear),
-                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
+            // Codex marks the active chat with a thin leading accent rule
+            // instead of a filled pill; the row stays quiet at rest.
+            .overlay(alignment: .leading) {
+                if selected {
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(width: 2, height: 14)
+                        .padding(.leading, 1)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

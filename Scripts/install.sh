@@ -46,7 +46,12 @@ registered_app_paths() {
             if (ident == id && candidate != "") print candidate
             candidate = ""
         }
-    ' | sort -u
+    ' | while IFS= read -r app_path; do
+        # A mounted-DMG record can survive after the volume is detached and
+        # then point at a path that no longer exists. It cannot be launched,
+        # so it must not make the "exactly one installed copy" check fail.
+        [ -e "$app_path" ] && printf '%s\n' "$app_path"
+    done | sort -u
 }
 
 prune_registered_copies() {
