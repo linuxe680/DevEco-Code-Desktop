@@ -30,6 +30,14 @@ enum Theme {
     static let syntaxString = adaptive(light: 0x0A7D3E, dark: 0x83D197)
     static let syntaxName = adaptive(light: 0x0550AE, dark: 0x63A8F8)
 
+    /// Neutral legend steps for the context breakdown. Fixed sRGB grays
+    /// instead of `secondary.opacity(x)`, whose alpha reads in reverse on a
+    /// dark surface (lower alpha = darker = less visible, not lighter).
+    static let legendStrong = adaptive(light: 0x57606A, dark: 0xAFB0B0)
+    static let legendMedium = adaptive(light: 0x8B949E, dark: 0x8F8F8F)
+    static let legendWeak = adaptive(light: 0xB8BFC7, dark: 0x5D5D5D)
+    static let legendFaint = adaptive(light: 0xD8DDE3, dark: 0x414141)
+
     // Banners
     static let bannerWarning = Color.orange.opacity(0.12)
     static let bannerInfo = Color.blue.opacity(0.10)
@@ -46,9 +54,6 @@ enum Theme {
     static let refinedCardFill = alphaFill(dark: 0.038, light: 0.030)
     static let refinedSurfaceFill = alphaFill(dark: 0.045, light: 0.040)
     static let refinedIconFill = Color.accentColor.opacity(0.10)
-    static let refinedHoverStroke = Color.accentColor.opacity(0.22)
-    static let refinedSelectedStroke = Color.accentColor.opacity(0.40)
-    static let refinedSelectedShadow = Color.accentColor.opacity(0.12)
     // Strokes — Codex's three-step border scale: subtle 6%, border 12%,
     // strong 20%. The old 12/18/22/28 ladder made every card read as a box.
     static let stroke = alphaFill(dark: 0.20, light: 0.14)

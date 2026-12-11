@@ -76,7 +76,11 @@ struct ComposerSendButton: View {
         } label: {
             Image(systemName: store.isSending ? "stop.fill" : "arrow.up")
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(store.isSending ? Color.primary : Color.black.opacity(0.85))
+                // The disc is `primary.opacity(0.85)`: near-white in dark,
+                // near-black in light. `userBubble` is the exact inverse, so
+                // the glyph stays legible across both appearances and both
+                // send states.
+                .foregroundStyle(Theme.userBubble)
                 .frame(width: 26, height: 26)
                 .background(
                     Circle().fill(

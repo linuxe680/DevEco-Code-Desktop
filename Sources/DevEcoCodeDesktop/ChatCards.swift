@@ -19,7 +19,7 @@ struct ContextMeter: View {
 
     private var tint: Color {
         guard let ratio else { return .secondary }
-        if ratio > 0.85 { return .red }
+        if ratio > 0.85 { return Theme.diffRemoved }
         if ratio > 0.6 { return .orange }
         return .secondary
     }
@@ -128,13 +128,13 @@ private struct ContextDetailsPopover: View {
                 .frame(height: 5)
             }
             Divider()
-            row(color: Color.secondary.opacity(0.75), label: NSLocalizedString("New input", comment: ""),
+            row(color: Theme.legendMedium, label: NSLocalizedString("New input", comment: ""),
                 amount: inputTokens, limit: limit)
-            row(color: Color.secondary.opacity(0.50), label: NSLocalizedString("Cached input", comment: ""),
+            row(color: Theme.legendWeak, label: NSLocalizedString("Cached input", comment: ""),
                 amount: cachedTokens, limit: limit)
-            row(color: Color.secondary.opacity(0.90), label: NSLocalizedString("Generated", comment: ""),
+            row(color: Theme.legendStrong, label: NSLocalizedString("Generated", comment: ""),
                 amount: generatedTokens, limit: nil)
-            row(color: Color.secondary.opacity(0.30), label: NSLocalizedString("Free space", comment: ""),
+            row(color: Theme.legendFaint, label: NSLocalizedString("Free space", comment: ""),
                 amount: freeSpace, limit: limit)
         }
         .padding(14)
