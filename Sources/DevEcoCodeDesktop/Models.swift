@@ -536,6 +536,12 @@ struct FileDiff: Codable, Identifiable {
     let status: String?
 
     var id: String { file }
+
+    /// Server-supplied per-file counters are optional; a malformed or absent
+    /// value must not poison the session-wide summary. `safeInt` already
+    /// rejects NaN / infinity / out-of-range doubles.
+    var safeAdditions: Int { safeInt(additions ?? 0) }
+    var safeDeletions: Int { safeInt(deletions ?? 0) }
 }
 
 struct Part: Identifiable, Codable, Equatable {

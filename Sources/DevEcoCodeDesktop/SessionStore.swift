@@ -180,10 +180,21 @@ final class SessionStore: ObservableObject {
     /// sessions, which previously received no change feedback at all because the
     /// `session.diff` handler discarded non-selected events.
     @Published private(set) var changedFileCountBySession: [String: Int] = [:]
+    /// Added/deleted line totals for *every* session, from the same
+    /// `session.diff` snapshots as the file count. The composer pill reads
+    /// the selected session's entry; the Review panel keeps computing its own
+    /// filtered totals from `diffs`.
+    @Published private(set) var diffLineTotalsBySession: [String: (added: Int, deleted: Int)] = [:]
 
     /// Changed-file count for a session, for the sidebar badge (`0` = no badge).
     func changedFileCount(for sessionID: String) -> Int {
         changedFileCountBySession[sessionID] ?? 0
+    }
+
+    /// Added/deleted line counts for the session's change pill. Missing
+    /// snapshots read as zero, so the pill never appears for unchanged work.
+    func diffLineTotals(for sessionID: String) -> (added: Int, deleted: Int) {
+        diffLineTotalsBySession[sessionID] ?? (added: 0, deleted: 0)
     }
 
     /// Single source of truth for applying a session's diff snapshot. Always
@@ -194,6 +205,10 @@ final class SessionStore: ObservableObject {
     /// via `loadDiff` instead of the event stream.
     func applyDiffSnapshot(_ files: [FileDiff], for sessionID: String) {
         changedFileCountBySession[sessionID] = files.count
+        diffLineTotalsBySession[sessionID] = files.reduce(into: (added: 0, deleted: 0)) { totals, file in
+            totals.added += file.safeAdditions
+            totals.deleted += file.safeDeletions
+        }
         if sessionID == selectedSessionID {
             diffs = files
         }
@@ -960,6 +975,7 @@ final class SessionStore: ObservableObject {
             "abortGeneration": Set(abortGenerationBySession.keys),
             "autoTitleInFlight": autoTitleInFlight,
             "changedFileCount": Set(changedFileCountBySession.keys),
+            "diffLineTotals": Set(diffLineTotalsBySession.keys),
         ]
     }
 
@@ -1346,6 +1362,7 @@ final class SessionStore: ObservableObject {
         // `session.diff` traffic; a restart must not leave stale counts on rows
         // whose ids happen to survive.
         changedFileCountBySession = [:]
+        diffLineTotalsBySession = [:]
         // The VCS working-tree listing belongs to the previous server/project
         // too. Leaving it behind paints the old server's status and diffs in the
         // new connection's VCS tab until the user re-selects a session.
@@ -3168,6 +3185,7 @@ final class SessionStore: ObservableObject {
         // The changed-file badge is derived from session.diff; a row that no
         // longer exists must not keep a stale count alive.
         changedFileCountBySession.removeValue(forKey: id)
+        diffLineTotalsBySession.removeValue(forKey: id)
         // The abort counter belongs to the row too; keeping it would leak one
         // key per session that disappears without a local delete.
         abortGenerationBySession.removeValue(forKey: id)

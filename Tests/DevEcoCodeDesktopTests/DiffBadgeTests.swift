@@ -17,6 +17,28 @@ final class DiffBadgeTests: XCTestCase {
         )
     }
 
+    private func diffEvent(
+        sessionID: String,
+        additions: [Double],
+        deletions: [Double]
+    ) -> DevEvent {
+        let files = zip(additions, deletions).enumerated().map { index, pair in
+            JSONValue.object([
+                "file": .string("f\(index).swift"),
+                "additions": .number(pair.0),
+                "deletions": .number(pair.1),
+            ])
+        }
+        return DevEvent(
+            id: "evt_diff_totals",
+            type: "session.diff",
+            properties: .object([
+                "sessionID": .string(sessionID),
+                "diff": .array(files),
+            ])
+        )
+    }
+
     func testBackgroundSessionDiffUpdatesCountWithoutTouchingSelectedList() {
         let store = SessionStore()
         store.selectedSessionID = "ses_selected"
@@ -39,6 +61,34 @@ final class DiffBadgeTests: XCTestCase {
 
         XCTAssertEqual(store.changedFileCount(for: "ses_sel"), 1)
         XCTAssertEqual(store.diffs.map(\.file), ["x.swift"])
+    }
+
+    func testSessionDiffTracksLineTotalsForComposerPill() {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_sel"
+
+        store.handle(diffEvent(sessionID: "ses_sel", additions: [3, 13], deletions: [1, 10]))
+
+        let totals = store.diffLineTotals(for: "ses_sel")
+        XCTAssertEqual(totals.added, 16)
+        XCTAssertEqual(totals.deleted, 11)
+    }
+
+    func testLineTotalsArePurgedWithSessionAndServerState() {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_sel"
+        store.handle(diffEvent(sessionID: "ses_bg", additions: [5], deletions: [2]))
+        XCTAssertEqual(store.diffLineTotals(for: "ses_bg").added, 5)
+
+        store.forgetVanishedSessionForTesting("ses_bg")
+        XCTAssertEqual(store.diffLineTotals(for: "ses_bg").added, 0)
+
+        store.handle(diffEvent(sessionID: "ses_bg", additions: [5], deletions: [2]))
+        store.clearStaleServerStateForTesting()
+        XCTAssertEqual(store.diffLineTotals(for: "ses_bg").deleted, 0)
+        XCTAssertFalse(
+            store.perSessionRuntimeKeysForTesting()["diffLineTotals"]?.contains("ses_bg") ?? true
+        )
     }
 
     func testChangedCountIsClearedWhenSessionVanishes() {

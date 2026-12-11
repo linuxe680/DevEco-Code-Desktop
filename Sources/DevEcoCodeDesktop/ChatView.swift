@@ -1125,6 +1125,49 @@ struct ChatView: View {
         .help(store.accessMode.help)
     }
 
+    /// Changes the agent made in the selected session, shown just above the
+    /// composer the way Codex surfaces its working-tree delta. It is derived
+    /// from `session.diff` snapshots, which already feed the sidebar badge
+    /// and the Review panel, so no extra server call is needed.
+    @ViewBuilder
+    private var changeSummaryPill: some View {
+        if let sessionID = store.selectedSessionID {
+            let fileCount = store.changedFileCount(for: sessionID)
+            if fileCount > 0 {
+                let totals = store.diffLineTotals(for: sessionID)
+                let label = String(
+                    format: NSLocalizedString("%lld files changed", comment: "composer change summary"),
+                    fileCount
+                )
+                let help = NSLocalizedString("Show file changes", comment: "composer change summary tooltip")
+                Button {
+                    openWorkPanelTab(.review)
+                    Task { await store.loadDiff() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(label)
+                        Text("+\(totals.added)")
+                            .foregroundStyle(Theme.diffAdded)
+                        Text("-\(totals.deleted)")
+                            .foregroundStyle(Theme.diffRemoved)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.refinedCardFill, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.hairline))
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 2)
+                .help(help)
+                .accessibilityLabel(Text("\(label), +\(totals.added), -\(totals.deleted)"))
+            }
+        }
+    }
+
     /// Floating pill shown while the user is reading history: jumps back to
     /// the tail and resumes stream following.
     private func backToLatestButton(_ proxy: ScrollViewProxy) -> some View {
@@ -1492,6 +1535,8 @@ struct ChatView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 2)
             }
+
+            changeSummaryPill
 
             VStack(spacing: 8) {
                 ComposerPalette(
