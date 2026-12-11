@@ -594,7 +594,7 @@ private struct CodeBlockView: View {
                         .font(.system(size: ChatTypography.meta(chatFontSize)))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(copied ? Color.green : Color.secondary)
+                .foregroundStyle(copied ? Color.primary : Color.secondary)
                 .help(NSLocalizedString("Copy code", comment: ""))
             }
             .padding(.horizontal, 10)

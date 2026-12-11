@@ -121,20 +121,20 @@ private struct ContextDetailsPopover: View {
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.primary.opacity(0.08))
                         Capsule()
-                            .fill(ratio > 0.85 ? Color.red : (ratio > 0.6 ? Color.orange : Color.blue))
+                            .fill(ratio > 0.85 ? Theme.diffRemoved : (ratio > 0.6 ? Color.orange : Color.secondary.opacity(0.6)))
                             .frame(width: max(3, proxy.size.width * ratio))
                     }
                 }
                 .frame(height: 5)
             }
             Divider()
-            row(color: .blue, label: NSLocalizedString("New input", comment: ""),
+            row(color: Color.secondary.opacity(0.75), label: NSLocalizedString("New input", comment: ""),
                 amount: inputTokens, limit: limit)
-            row(color: .orange, label: NSLocalizedString("Cached input", comment: ""),
+            row(color: Color.secondary.opacity(0.50), label: NSLocalizedString("Cached input", comment: ""),
                 amount: cachedTokens, limit: limit)
-            row(color: .purple, label: NSLocalizedString("Generated", comment: ""),
+            row(color: Color.secondary.opacity(0.90), label: NSLocalizedString("Generated", comment: ""),
                 amount: generatedTokens, limit: nil)
-            row(color: .gray.opacity(0.5), label: NSLocalizedString("Free space", comment: ""),
+            row(color: Color.secondary.opacity(0.30), label: NSLocalizedString("Free space", comment: ""),
                 amount: freeSpace, limit: limit)
         }
         .padding(14)
@@ -1145,7 +1145,7 @@ func colorizedDiff(_ patch: String) -> AttributedString {
         let text = String(line)
         var segment = AttributedString(text + "\n")
         if text.hasPrefix("@@") {
-            segment.foregroundColor = Theme.diffMeta
+            segment.foregroundColor = Theme.syntaxName
         } else if text.hasPrefix("+++ ") || text.hasPrefix("--- ") {
             // Unified-diff file headers, not added/removed content.
             segment.foregroundColor = Theme.diffMeta
