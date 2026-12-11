@@ -106,7 +106,7 @@ git push origin v0.5.x    # pushes the tag → GitHub Actions builds & publishes
 swift test --disable-sandbox
 ```
 
-220 tests cover failure classification, queue hardening, session isolation, mention parsing, path filtering, image downscaling, draft persistence, export escaping, settings migrations, and tooling API/model helpers.
+542 tests cover failure classification, queue hardening, session isolation, mention parsing, path filtering, image downscaling, draft persistence, export escaping, settings migrations, appearance preferences, and tooling API/model helpers.
 
 ## Localization
 
@@ -114,7 +114,7 @@ The UI ships in English and Simplified Chinese; macOS picks automatically. Strin
 
 ## License & credits
 
-Licensed under [Apache-2.0](LICENSE). The app icon adapts the "cobra" icon by Delapouite from [game-icons.net](https://game-icons.net/) (CC BY 3.0), recolored white on a flat indigo squircle; see `Resources/snake-cobra.svg`.
+Licensed under [Apache-2.0](LICENSE). The app icons adapt the "cobra" icon by Delapouite from [game-icons.net](https://game-icons.net/) (CC BY 3.0): the indigo and graphite variants are white silhouettes on distinct squircle tiles; see `Resources/snake-cobra.svg`. Switch between them in Settings → General.
 
 ---
 
@@ -205,7 +205,7 @@ git push origin v0.5.x    # 推送标签 → GitHub Actions 自动构建并发�
 swift test --disable-sandbox
 ```
 
-220 项测试覆盖失败分类、队列加固、会话隔离、@ 解析、路径过滤、图片压缩、草稿持久化、导出转义、token 口径、设置迁移与工具 API/模型辅助逻辑。
+542 项测试覆盖失败分类、队列加固、会话隔离、@ 解析、路径过滤、图片压缩、草稿持久化、导出转义、外观偏好、设置迁移与工具 API/模型辅助逻辑。
 
 ## 本地化
 
@@ -213,4 +213,4 @@ swift test --disable-sandbox
 
 ## 许可与署名
 
-项目基于 [Apache-2.0](LICENSE) 开源。应用图标改编自 [game-icons.net](https://game-icons.net/) Delapouite 的 "cobra" 图标（CC BY 3.0），重新着色为纯色靛蓝底白色剪影；源文件见 `Resources/snake-cobra.svg`。
+项目基于 [Apache-2.0](LICENSE) 开源。应用图标改编自 [game-icons.net](https://game-icons.net/) Delapouite 的 "cobra" 图标（CC BY 3.0）：靛蓝与石墨两种变体都使用白色剪影搭配不同的圆角底图；源文件见 `Resources/snake-cobra.svg`。可在「设置 → 通用」中切换，菜单栏图标也可在终端与代码两种模板符号间选择。

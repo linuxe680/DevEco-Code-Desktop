@@ -4,27 +4,136 @@ import UniformTypeIdentifiers
 import UserNotifications
 
 struct SettingsView: View {
-    var body: some View {
-        TabView {
-            GeneralSettingsPane()
-                .tabItem { Label(NSLocalizedString("General", comment: ""), systemImage: "gearshape") }
-            ServerSettingsPane()
-                .tabItem { Label(NSLocalizedString("Server", comment: ""), systemImage: "server.rack") }
-            ChatSettingsPane()
-                .tabItem { Label(NSLocalizedString("Chat", comment: ""), systemImage: "bubble.left.and.bubble.right") }
-            ShortcutsSettingsPane()
-                .tabItem { Label(NSLocalizedString("Shortcuts", comment: ""), systemImage: "keyboard") }
-            PermissionsSettingsPane()
-                .tabItem { Label(NSLocalizedString("Permissions", comment: ""), systemImage: "lock.shield") }
-            ToolsSettingsPane()
-                .tabItem { Label(NSLocalizedString("Agents & Tools", comment: ""), systemImage: "wrench.and.screwdriver") }
-            UsageSettingsPane()
-                .tabItem { Label(NSLocalizedString("Usage", comment: ""), systemImage: "chart.bar") }
-            AboutSettingsPane()
-                .tabItem { Label(NSLocalizedString("About", comment: ""), systemImage: "info.circle") }
+    private enum Pane: String, Identifiable, CaseIterable {
+        case general, server, chat, shortcuts, permissions, tools, usage, about
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .general: return NSLocalizedString("General", comment: "")
+            case .server: return NSLocalizedString("Server", comment: "")
+            case .chat: return NSLocalizedString("Chat", comment: "")
+            case .shortcuts: return NSLocalizedString("Shortcuts", comment: "")
+            case .permissions: return NSLocalizedString("Permissions", comment: "")
+            case .tools: return NSLocalizedString("Agents & Tools", comment: "")
+            case .usage: return NSLocalizedString("Usage", comment: "")
+            case .about: return NSLocalizedString("About", comment: "")
+            }
         }
-        .frame(width: 560)
-        .frame(minHeight: 600)
+
+        var symbol: String {
+            switch self {
+            case .general: return "gearshape"
+            case .server: return "server.rack"
+            case .chat: return "bubble.left.and.bubble.right"
+            case .shortcuts: return "keyboard"
+            case .permissions: return "lock.shield"
+            case .tools: return "wrench.and.screwdriver"
+            case .usage: return "chart.bar"
+            case .about: return "info.circle"
+            }
+        }
+    }
+
+    @State private var selection: Pane = .general
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(NSLocalizedString("Settings", comment: ""), systemImage: "gearshape.2")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 18)
+                    .padding(.bottom, 8)
+
+                ForEach(Pane.allCases) { pane in
+                    Button {
+                        selection = pane
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: pane.symbol)
+                                .font(.system(size: 13, weight: .medium))
+                                .frame(width: 18)
+                            Text(pane.title)
+                                .font(.system(size: 12.5, weight: selection == pane ? .semibold : .regular))
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(selection == pane ? Theme.refinedSelectedFill : Color.clear)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(selection == pane ? Color.primary : Color.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(width: 184)
+            .padding(.bottom, 14)
+            .background(Theme.sidebarFill)
+
+            Divider()
+
+            Group {
+                switch selection {
+                case .general: GeneralSettingsPane()
+                case .server: ServerSettingsPane()
+                case .chat: ChatSettingsPane()
+                case .shortcuts: ShortcutsSettingsPane()
+                case .permissions: PermissionsSettingsPane()
+                case .tools: ToolsSettingsPane()
+                case .usage: UsageSettingsPane()
+                case .about: AboutSettingsPane()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 720, height: 600)
+        .background(Theme.canvas)
+    }
+}
+
+private struct SettingsSection<Content: View>: View {
+    let title: String
+    let subtitle: String?
+    let content: Content
+
+    init(
+        title: String,
+        subtitle: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            content
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.refinedCardFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.refinedCardStroke)
+        )
     }
 }
 
@@ -71,36 +180,33 @@ private struct ShortcutsSettingsPane: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text(NSLocalizedString("Keyboard Shortcuts", comment: ""))
-                    .font(.headline)
+            VStack(alignment: .leading, spacing: 16) {
                 ForEach(groups) { group in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(group.id)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .textCase(.uppercase)
-                        ForEach(group.shortcuts) { shortcut in
-                            HStack {
-                                Text(shortcut.title)
-                                    .font(.system(size: 13))
-                                Spacer()
-                                Text(shortcut.keys)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Theme.chipFill, in: RoundedRectangle(cornerRadius: 5))
+                    SettingsSection(title: group.id) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(group.shortcuts) { shortcut in
+                                HStack {
+                                    Text(shortcut.title)
+                                        .font(.system(size: 13))
+                                    Spacer()
+                                    Text(shortcut.keys)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(Theme.chipFill, in: RoundedRectangle(cornerRadius: 5))
+                                }
+                                .padding(.vertical, 2)
                             }
-                            .padding(.vertical, 3)
                         }
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.canvas)
     }
 }
 
@@ -113,34 +219,33 @@ private struct ToolsSettingsPane: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text(NSLocalizedString("Agents & Tools", comment: ""))
-                        .font(.headline)
-                    Spacer()
-                    Button(NSLocalizedString("Refresh", comment: "")) {
-                        Task { await tooling.load() }
+                SettingsSection(
+                    title: NSLocalizedString("Agents & Tools", comment: ""),
+                    subtitle: NSLocalizedString("Skills, agents and MCP servers discovered from the local deveco CLI.", comment: "")
+                ) {
+                    HStack {
+                        if tooling.isLoading {
+                            ProgressView().controlSize(.small)
+                            Text(NSLocalizedString("Loading tools…", comment: ""))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(NSLocalizedString("Refresh", comment: "")) {
+                            Task { await tooling.load() }
+                        }
+                        .controlSize(.small)
+                        .disabled(tooling.isLoading)
                     }
-                    .controlSize(.small)
-                    .disabled(tooling.isLoading)
-                }
-
-                if tooling.isLoading {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(NSLocalizedString("Loading tools…", comment: ""))
+                    if let error = tooling.errorMessage {
+                        Text(error)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
                     }
                 }
 
-                if let error = tooling.errorMessage {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
-                }
-
-                toolSection(title: NSLocalizedString("Skills", comment: ""), count: tooling.skills.count) {
+                SettingsSection(title: NSLocalizedString("Skills", comment: "")) {
                     if tooling.skills.isEmpty {
                         emptyText(NSLocalizedString("No skills available.", comment: ""))
                     } else {
@@ -171,7 +276,7 @@ private struct ToolsSettingsPane: View {
                     }
                 }
 
-                toolSection(title: NSLocalizedString("Agents", comment: ""), count: tooling.agents.count) {
+                SettingsSection(title: NSLocalizedString("Agents", comment: "")) {
                     if tooling.agents.isEmpty {
                         emptyText(NSLocalizedString("No agents available.", comment: ""))
                     } else {
@@ -211,7 +316,7 @@ private struct ToolsSettingsPane: View {
                     }
                 }
 
-                toolSection(title: "MCP", count: tooling.mcpStatus.count) {
+                SettingsSection(title: "MCP") {
                     if tooling.mcpStatus.isEmpty {
                         emptyText(NSLocalizedString("No MCP servers configured.", comment: ""))
                     } else {
@@ -248,12 +353,7 @@ private struct ToolsSettingsPane: View {
                     }
                 }
 
-                Divider()
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(NSLocalizedString("Capabilities", comment: ""))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                SettingsSection(title: NSLocalizedString("Capabilities", comment: "")) {
                     infoRow(
                         label: NSLocalizedString("Server version", comment: ""),
                         value: server.serverVersion ?? NSLocalizedString("Unknown", comment: "")
@@ -267,30 +367,11 @@ private struct ToolsSettingsPane: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.canvas)
         .task { await tooling.load() }
-    }
-
-    private func toolSection<Content: View>(
-        title: String,
-        count: Int,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(count)")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            }
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func emptyText(_ text: String) -> some View {
@@ -320,73 +401,178 @@ private struct GeneralSettingsPane: View {
     private var appLanguageRaw = "zh-Hans"
     @AppStorage(AppSettings.Keys.appAppearance)
     private var appAppearanceRaw = AppAppearance.dark.rawValue
+    @AppStorage(AppSettings.Keys.appIconStyle)
+    private var appIconStyleRaw = AppIconStyle.indigo.rawValue
+    @AppStorage(AppSettings.Keys.menuBarIconStyle)
+    private var menuBarIconStyleRaw = MenuBarIconStyle.terminal.rawValue
 
     @State private var launchAtLogin = LoginItemManager.isEnabled
     @State private var launchError: String?
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Picker(NSLocalizedString("Appearance", comment: ""), selection: $appAppearanceRaw) {
-                    ForEach(AppAppearance.allCases) { appearance in
-                        Text(appearance.label).tag(appearance.rawValue)
+            VStack(alignment: .leading, spacing: 16) {
+                SettingsSection(
+                    title: NSLocalizedString("Appearance", comment: ""),
+                    subtitle: NSLocalizedString("Takes effect after relaunch.", comment: "")
+                ) {
+                    Picker(NSLocalizedString("Theme", comment: ""), selection: $appAppearanceRaw) {
+                        ForEach(AppAppearance.allCases) { appearance in
+                            Text(appearance.label).tag(appearance.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: appAppearanceRaw) { _ in
+                        AppSettings.applyAppearanceOverride()
+                    }
+
+                    Picker(NSLocalizedString("Language", comment: ""), selection: $appLanguageRaw) {
+                        Text(NSLocalizedString("Follow system", comment: "")).tag("system")
+                        Text("简体中文").tag("zh-Hans")
+                        Text("English").tag("en")
+                    }
+                    .onChange(of: appLanguageRaw) { _ in
+                        AppSettings.applyLanguageOverride()
                     }
                 }
-                .onChange(of: appAppearanceRaw) { _ in
-                    AppSettings.applyAppearanceOverride()
+
+                SettingsSection(
+                    title: NSLocalizedString("App Icon", comment: ""),
+                    subtitle: NSLocalizedString("Choose the icon shown in the Dock and Finder.", comment: "")
+                ) {
+                    iconPicker
                 }
 
-                Divider()
-
-                Picker(NSLocalizedString("Language", comment: ""), selection: $appLanguageRaw) {
-                    Text(NSLocalizedString("Follow system", comment: "")).tag("system")
-                    Text("简体中文").tag("zh-Hans")
-                    Text("English").tag("en")
-                }
-                .onChange(of: appLanguageRaw) { _ in
-                    AppSettings.applyLanguageOverride()
-                }
-                Text(NSLocalizedString("Takes effect after relaunch.", comment: ""))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 4)
-
-                Divider()
-
-                Picker(NSLocalizedString("When app quits:", comment: ""), selection: $quitBehaviorRaw) {
-                    Text(NSLocalizedString("Stop server", comment: "")).tag(QuitBehavior.stopServer.rawValue)
-                    Text(NSLocalizedString("Keep server running", comment: "")).tag(QuitBehavior.keepRunning.rawValue)
-                }
-                .pickerStyle(.radioGroup)
-                Text(NSLocalizedString("Keeping the server running lets the next launch skip the boot wait, but the deveco process stays alive in the background.", comment: ""))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 4)
-
-                if LoginItemManager.isSupported {
-                    Divider()
-
-                    Toggle(NSLocalizedString("Launch at login", comment: ""), isOn: $launchAtLogin)
-                        .onChange(of: launchAtLogin) { enabled in
-                            do {
-                                try LoginItemManager.setEnabled(enabled)
-                                launchError = nil
-                            } catch {
-                                launchAtLogin = LoginItemManager.isEnabled
-                                launchError = UserFacingError.message(error)
+                SettingsSection(
+                    title: NSLocalizedString("Menu Bar Icon", comment: ""),
+                    subtitle: NSLocalizedString("Template symbols follow the menu bar appearance automatically.", comment: "")
+                ) {
+                    HStack(spacing: 10) {
+                        ForEach(MenuBarIconStyle.allCases) { style in
+                            Button {
+                                menuBarIconStyleRaw = style.rawValue
+                                AppSettings.menuBarIconStyle = style
+                                NotificationCenter.default.post(name: .menuBarIconStyleDidChange, object: nil)
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Image(systemName: style.symbolName)
+                                        .font(.system(size: 17))
+                                        .frame(width: 38, height: 32)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(menuBarIconStyleRaw == style.rawValue
+                                                      ? Theme.refinedIconFill : Theme.chipFill)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .stroke(menuBarIconStyleRaw == style.rawValue
+                                                        ? Color.accentColor.opacity(0.45)
+                                                        : Theme.hairline)
+                                        )
+                                    Text(style.label)
+                                        .font(.caption2)
+                                        .foregroundStyle(menuBarIconStyleRaw == style.rawValue ? .primary : .secondary)
+                                }
+                                .frame(maxWidth: .infinity)
                             }
+                            .buttonStyle(.plain)
                         }
-                    if let launchError {
-                        Text(launchError)
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                    }
+                }
+
+                SettingsSection(
+                    title: NSLocalizedString("Startup & Quit", comment: ""),
+                    subtitle: NSLocalizedString("Control how the app and local server behave.", comment: "")
+                ) {
+                    Picker(NSLocalizedString("When app quits:", comment: ""), selection: $quitBehaviorRaw) {
+                        Text(NSLocalizedString("Stop server", comment: "")).tag(QuitBehavior.stopServer.rawValue)
+                        Text(NSLocalizedString("Keep server running", comment: "")).tag(QuitBehavior.keepRunning.rawValue)
+                    }
+                    .pickerStyle(.segmented)
+                    Text(NSLocalizedString("Keeping the server running lets the next launch skip the boot wait, but the deveco process stays alive in the background.", comment: ""))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if LoginItemManager.isSupported {
+                        Divider()
+                        Toggle(NSLocalizedString("Launch at login", comment: ""), isOn: $launchAtLogin)
+                            .onChange(of: launchAtLogin) { enabled in
+                                do {
+                                    try LoginItemManager.setEnabled(enabled)
+                                    launchError = nil
+                                } catch {
+                                    launchAtLogin = LoginItemManager.isEnabled
+                                    launchError = UserFacingError.message(error)
+                                }
+                            }
+                        if let launchError {
+                            Text(launchError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.canvas)
+    }
+
+    private var iconPicker: some View {
+        HStack(spacing: 14) {
+            ForEach(AppIconStyle.allCases) { style in
+                Button {
+                    appIconStyleRaw = style.rawValue
+                    AppSettings.appIconStyle = style
+                    applyDockIcon(style)
+                } label: {
+                    VStack(spacing: 7) {
+                        iconPreview(style)
+                            .frame(width: 52, height: 52)
+                            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                        Text(style.label)
+                            .font(.caption2)
+                            .foregroundStyle(appIconStyleRaw == style.rawValue ? .primary : .secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(appIconStyleRaw == style.rawValue ? Theme.refinedIconFill : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(appIconStyleRaw == style.rawValue
+                                    ? Color.accentColor.opacity(0.45)
+                                    : Theme.hairline)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(NSLocalizedString("Apply this app icon", comment: ""))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func iconPreview(_ style: AppIconStyle) -> some View {
+        if let image = NSImage(contentsOfFile: Bundle.main.bundlePath + "/Contents/Resources/" + style.resourceName + ".icns") {
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFit()
+        } else {
+            Image(systemName: "app.fill")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(Color.accentColor)
+        }
+    }
+
+    private func applyDockIcon(_ style: AppIconStyle) {
+        guard let url = Bundle.main.url(forResource: style.resourceName, withExtension: "icns"),
+              let icon = NSImage(contentsOf: url) else { return }
+        NSApp.applicationIconImage = icon
     }
 }
 
@@ -420,22 +606,16 @@ private struct ServerSettingsPane: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(NSLocalizedString("deveco CLI path", comment: ""))
-                    HStack {
-                        TextField("/path/to/deveco", text: $devecoPath)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit { refreshResolved() }
+            VStack(alignment: .leading, spacing: 16) {
+                SettingsSection(
+                    title: "deveco CLI",
+                    subtitle: NSLocalizedString("Leave empty to auto-detect from common install paths and PATH.", comment: "")
+                ) {
+                    labeledField(NSLocalizedString("deveco CLI path", comment: ""), text: $devecoPath, placeholder: "/path/to/deveco") {
                         Button(NSLocalizedString("Browse…", comment: "")) { browse() }
                         Button(NSLocalizedString("Auto-detect", comment: "")) { autoDetectDeveco() }
                     }
-                    Text(resolvedDisplay)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
+                    statusLine(resolvedDisplay)
                     HStack(spacing: 8) {
                         Text(String(format: NSLocalizedString("deveco CLI version: %@", comment: ""),
                                     cliVersion.isEmpty ? "—" : cliVersion))
@@ -461,92 +641,75 @@ private struct ServerSettingsPane: View {
                             .foregroundStyle(updateFailed ? .red : .secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(NSLocalizedString("Leave empty to auto-detect (common install paths, then the app's PATH).", comment: ""))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
-                .padding(.bottom, 8)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(NSLocalizedString("Node.js path (optional)", comment: ""))
-                    HStack {
-                        TextField("/path/to/node", text: $nodePath)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit { refreshResolved() }
+                SettingsSection(
+                    title: "Node.js",
+                    subtitle: NSLocalizedString("Optional override when deveco cannot find Node on PATH.", comment: "")
+                ) {
+                    labeledField(NSLocalizedString("Node.js path (optional)", comment: ""), text: $nodePath, placeholder: "/path/to/node") {
                         Button(NSLocalizedString("Auto-detect", comment: "")) { autoDetectNode() }
                     }
-                    Text(resolvedNodeDisplay)
+                    statusLine(resolvedNodeDisplay)
+                }
+
+                SettingsSection(
+                    title: NSLocalizedString("Server Startup", comment: ""),
+                    subtitle: NSLocalizedString("The managed local deveco server boots with the app.", comment: "")
+                ) {
+                    HStack {
+                        Text(NSLocalizedString("Starting port", comment: ""))
+                        Spacer()
+                        TextField(NSLocalizedString("Port", comment: ""), value: $basePort, format: .number.grouping(.never))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 90)
+                    }
+                    Text(NSLocalizedString("The first port tried (default 4096). If it is busy the app picks the next free one.", comment: ""))
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                    Text(NSLocalizedString("deveco runs on Node.js. Leave empty to auto-detect; the detected folder is added to the server's PATH.", comment: ""))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.bottom, 8)
-
-                Divider()
-
-                HStack {
-                    Text(NSLocalizedString("Starting port", comment: ""))
-                    Spacer()
-                    TextField(NSLocalizedString("Port", comment: ""), value: $basePort, format: .number.grouping(.never))
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 90)
-                }
-                Text(NSLocalizedString("The first port tried (default 4096). If it is busy the app picks the next free one.", comment: ""))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Toggle(NSLocalizedString("Start server automatically on launch", comment: ""), isOn: $autoStartServer)
-
-                Divider()
-
-                HStack {
-                    Button(NSLocalizedString("Reveal Log Folder", comment: "")) { reveal(ServerManager.logFileURL) }
-                    Button(NSLocalizedString("Reveal Data Folder", comment: "")) { reveal(ServerManager.dataDirectory) }
-                    Button(NSLocalizedString("View Log…", comment: "")) { showLogViewer = true }
-                    Spacer()
+                    Toggle(NSLocalizedString("Start server automatically on launch", comment: ""), isOn: $autoStartServer)
                 }
 
-                HStack {
-                    Button(NSLocalizedString("Copy Diagnostics", comment: "")) {
-                        // The report resolves the CLI and Node paths, which can
-                        // shell out; it awaits that off the main thread.
-                        Task { @MainActor in
-                            let report = await server.diagnosticsReport()
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(report, forType: .string)
-                            diagnosticsCopied = true
-                            // The pane can be dismissed while the badge is
-                            // still showing; a detached timer would then write
-                            // state on a view that no longer exists.
-                            diagnosticsResetTask?.cancel()
-                            diagnosticsResetTask = Task { @MainActor in
-                                try? await Task.sleep(nanoseconds: 1_600_000_000)
-                                guard !Task.isCancelled else { return }
-                                diagnosticsCopied = false
+                SettingsSection(
+                    title: NSLocalizedString("Diagnostics", comment: ""),
+                    subtitle: NSLocalizedString("Inspect logs or copy a report for support.", comment: "")
+                ) {
+                    HStack {
+                        Button(NSLocalizedString("Reveal Log Folder", comment: "")) { reveal(ServerManager.logFileURL) }
+                        Button(NSLocalizedString("Reveal Data Folder", comment: "")) { reveal(ServerManager.dataDirectory) }
+                        Button(NSLocalizedString("View Log…", comment: "")) { showLogViewer = true }
+                        Spacer()
+                    }
+                    HStack {
+                        Button(NSLocalizedString("Copy Diagnostics", comment: "")) {
+                            // The report resolves the CLI and Node paths, which can
+                            // shell out; it awaits that off the main thread.
+                            Task { @MainActor in
+                                let report = await server.diagnosticsReport()
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(report, forType: .string)
+                                diagnosticsCopied = true
+                                diagnosticsResetTask?.cancel()
+                                diagnosticsResetTask = Task { @MainActor in
+                                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                                    guard !Task.isCancelled else { return }
+                                    diagnosticsCopied = false
+                                }
                             }
                         }
+                        if diagnosticsCopied {
+                            Label(NSLocalizedString("Copied", comment: ""), systemImage: "checkmark")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        }
+                        Spacer()
                     }
-                    if diagnosticsCopied {
-                        Label(NSLocalizedString("Copied", comment: ""), systemImage: "checkmark")
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                    }
-                    Spacer()
                 }
 
-                Divider()
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(NSLocalizedString("Backup", comment: ""))
-                        .font(.headline)
-                    Text(NSLocalizedString("Archive the deveco data directory (sessions, logs) as a zip. Restoring replaces the current data and restarts the server.", comment: ""))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                SettingsSection(
+                    title: NSLocalizedString("Backup", comment: ""),
+                    subtitle: NSLocalizedString("Archive the deveco data directory. Restoring replaces current data and restarts the server.", comment: "")
+                ) {
                     HStack {
                         Button(NSLocalizedString("Backup Now…", comment: "")) { backupPanel() }
                         Button(NSLocalizedString("Restore from Backup…", comment: "")) { restorePanel() }
@@ -560,9 +723,10 @@ private struct ServerSettingsPane: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.canvas)
         .onAppear(perform: refreshResolved)
         .onDisappear {
             diagnosticsResetTask?.cancel()
@@ -585,6 +749,35 @@ private struct ServerSettingsPane: View {
             return NSLocalizedString("Node.js not found yet — it will be probed when the server starts.", comment: "")
         }
         return String(format: NSLocalizedString("In use: %@", comment: ""), resolvedNodePath)
+    }
+
+    @ViewBuilder
+    private func labeledField<Actions: View>(
+        _ label: String,
+        text: Binding<String>,
+        placeholder: String,
+        @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            HStack {
+                TextField(placeholder, text: text)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { refreshResolved() }
+                actions()
+            }
+        }
+    }
+
+    private func statusLine(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
     }
 
     private func refreshResolved() {
@@ -988,63 +1181,77 @@ private struct ChatSettingsPane: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Toggle(NSLocalizedString("Enter sends message (Shift+Enter inserts newline)", comment: ""), isOn: $sendOnEnter)
-                Toggle(NSLocalizedString("Follow streaming output while generating", comment: ""), isOn: $autoScroll)
-                Toggle(NSLocalizedString("Expand Thinking sections by default", comment: ""), isOn: $expandThinking)
-                Toggle(NSLocalizedString("Notify when a generation completes", comment: ""), isOn: $notifyOnComplete)
-                    .onChange(of: notifyOnComplete) { enabled in
-                        if enabled {
-                            UNUserNotificationCenter.current()
-                                .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            VStack(alignment: .leading, spacing: 16) {
+                SettingsSection(
+                    title: NSLocalizedString("Conversation", comment: ""),
+                    subtitle: NSLocalizedString("Composer behavior and transcript rendering.", comment: "")
+                ) {
+                    Toggle(NSLocalizedString("Enter sends message (Shift+Enter inserts newline)", comment: ""), isOn: $sendOnEnter)
+                    Toggle(NSLocalizedString("Follow streaming output while generating", comment: ""), isOn: $autoScroll)
+                    Toggle(NSLocalizedString("Expand Thinking sections by default", comment: ""), isOn: $expandThinking)
+                }
+
+                SettingsSection(
+                    title: NSLocalizedString("Notifications", comment: ""),
+                    subtitle: NSLocalizedString("Alerts for completed generations.", comment: "")
+                ) {
+                    Toggle(NSLocalizedString("Notify when a generation completes", comment: ""), isOn: $notifyOnComplete)
+                        .onChange(of: notifyOnComplete) { enabled in
+                            if enabled {
+                                UNUserNotificationCenter.current()
+                                    .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+                            }
                         }
+                    Toggle(NSLocalizedString("Play a sound when a generation completes", comment: ""), isOn: $playSoundOnComplete)
+                    Toggle(NSLocalizedString("Only notify for background sessions", comment: ""), isOn: $notifyOnlyWhenBackground)
+                        .disabled(!notifyOnComplete)
+                }
+
+                SettingsSection(
+                    title: NSLocalizedString("History & Text", comment: ""),
+                    subtitle: NSLocalizedString("Prompt recall and transcript typography.", comment: "")
+                ) {
+                    Toggle(NSLocalizedString("Remember sent prompts for history recall", comment: ""), isOn: $savePromptHistory)
+                    HStack {
+                        Button(NSLocalizedString("Clear Prompt History", comment: "")) {
+                            AppSettings.promptHistory = []
+                            promptHistoryCount = 0
+                        }
+                        .controlSize(.small)
+                        .disabled(!savePromptHistory || promptHistoryCount == 0)
+                        Spacer()
                     }
-                Toggle(NSLocalizedString("Play a sound when a generation completes", comment: ""), isOn: $playSoundOnComplete)
-                Toggle(NSLocalizedString("Only notify for background sessions", comment: ""), isOn: $notifyOnlyWhenBackground)
-                    .disabled(!notifyOnComplete)
-                Toggle(NSLocalizedString("Remember sent prompts for history recall", comment: ""), isOn: $savePromptHistory)
-
-                HStack {
-                    Button(NSLocalizedString("Clear Prompt History", comment: "")) {
-                        AppSettings.promptHistory = []
-                        promptHistoryCount = 0
+                    HStack {
+                        Text(NSLocalizedString("Chat text size", comment: ""))
+                        Spacer()
+                        Stepper(
+                            "\(Int(chatFontSize)) pt",
+                            value: $chatFontSize,
+                            in: ChatTypography.minFontSize...ChatTypography.maxFontSize,
+                            step: 1
+                        )
+                        .fixedSize()
                     }
-                    .controlSize(.small)
-                    .disabled(!savePromptHistory || promptHistoryCount == 0)
-                    Spacer()
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(NSLocalizedString("Preview", comment: ""))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(NSLocalizedString("Readable replies, clear code blocks, and comfortable tool output.", comment: ""))
+                            .font(.system(size: ChatTypography.body(chatFontSize)))
+                            .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
+                        Text(NSLocalizedString("let answer = 42", comment: ""))
+                            .font(.system(size: ChatTypography.code(chatFontSize), design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8))
                 }
 
-                HStack {
-                    Text(NSLocalizedString("Chat text size", comment: ""))
-                    Spacer()
-                    Stepper(
-                        "\(Int(chatFontSize)) pt",
-                        value: $chatFontSize,
-                        in: ChatTypography.minFontSize...ChatTypography.maxFontSize,
-                        step: 1
-                    )
-                    .fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(NSLocalizedString("Preview", comment: ""))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text(NSLocalizedString("Readable replies, clear code blocks, and comfortable tool output.", comment: ""))
-                        .font(.system(size: ChatTypography.body(chatFontSize)))
-                        .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
-                    Text(NSLocalizedString("let answer = 42", comment: ""))
-                        .font(.system(size: ChatTypography.code(chatFontSize), design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8))
-
-                Divider()
-
-                HStack {
-                    Text(NSLocalizedString("Default model for new sessions", comment: ""))
-                    Spacer()
+                SettingsSection(
+                    title: NSLocalizedString("Default model for new sessions", comment: ""),
+                    subtitle: NSLocalizedString("Preselected in the chat header. Server default is used when unset.", comment: "")
+                ) {
                     Picker("", selection: $defaultSessionModel) {
                         Text(NSLocalizedString("Server default", comment: "")).tag("")
                         ForEach(providers.allModelChoices) { choice in
@@ -1052,16 +1259,14 @@ private struct ChatSettingsPane: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(maxWidth: 240)
+                    .frame(maxWidth: 320, alignment: .leading)
                 }
-                Text(NSLocalizedString("Preselected in the chat header. The server-configured default (Models & Providers) is used when left unset.", comment: ""))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.canvas)
         .onAppear { promptHistoryCount = AppSettings.promptHistory.count }
         .onReceive(NotificationCenter.default.publisher(for: .promptHistoryDidChange)) { _ in
             promptHistoryCount = AppSettings.promptHistory.count
@@ -1078,14 +1283,11 @@ private struct PermissionsSettingsPane: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(NSLocalizedString("Saved permission rules", comment: ""))
-                        .font(.headline)
-                    Text(NSLocalizedString("These were granted with “Always allow” on permission cards. Tools matching them run without asking — revoke any you no longer trust.", comment: ""))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
+            VStack(alignment: .leading, spacing: 16) {
+                SettingsSection(
+                    title: NSLocalizedString("Saved permission rules", comment: ""),
+                    subtitle: NSLocalizedString("These were granted with “Always allow” on permission cards. Tools matching them run without asking — revoke any you no longer trust.", comment: "")
+                ) {
                     if providers.savedPermissions.isEmpty {
                         emptyRow(NSLocalizedString("No saved permission rules.", comment: ""))
                     } else {
@@ -1118,13 +1320,10 @@ private struct PermissionsSettingsPane: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(NSLocalizedString("Always denied", comment: ""))
-                        .font(.headline)
-                    Text(NSLocalizedString("These were refused with “Deny” on permission cards. Matching requests are rejected without asking — revoke one to be asked again.", comment: ""))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
+                SettingsSection(
+                    title: NSLocalizedString("Always denied", comment: ""),
+                    subtitle: NSLocalizedString("These were refused with “Deny” on permission cards. Matching requests are rejected without asking — revoke one to be asked again.", comment: "")
+                ) {
                     if store.deniedPermissionRules.isEmpty {
                         emptyRow(NSLocalizedString("No denied rules.", comment: ""))
                     } else {
@@ -1159,9 +1358,10 @@ private struct PermissionsSettingsPane: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.canvas)
         .onAppear {
             Task { await providers.loadSavedPermissions() }
         }
@@ -1190,57 +1390,59 @@ private struct UsageSettingsPane: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(NSLocalizedString("Project usage", comment: ""))
-                    .font(.headline)
-
+            VStack(alignment: .leading, spacing: 16) {
+                SettingsSection(
+                    title: NSLocalizedString("Project usage", comment: ""),
+                    subtitle: NSLocalizedString("Aggregate activity reported by the local deveco server.", comment: "")
+                ) {
                 if let total = store.usage?.total {
                     HStack(spacing: 20) {
                         statItem("\(safeInt(total.sessions ?? 0))", NSLocalizedString("Sessions", comment: ""))
                         statItem("\(safeInt(total.messages ?? 0))", NSLocalizedString("Messages", comment: ""))
                         statItem(String(format: "$%.2f", total.cost ?? 0), NSLocalizedString("Cost", comment: ""))
                     }
-                    .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.05))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                } else {
+                    emptyRow(NSLocalizedString("No usage data yet.", comment: ""))
+                }
                 }
 
                 if let models = store.usage?.models, !models.isEmpty {
-                    Text(NSLocalizedString("By model", comment: ""))
-                        .font(.subheadline.weight(.semibold))
-                    LazyVStack(spacing: 0) {
-                        ForEach(models) { model in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(model.providerID ?? "?") · \(model.modelID ?? "?")")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .lineLimit(1)
-                                    Text(String(
-                                        format: NSLocalizedString("%lld messages", comment: ""),
-                                        Int64(safeInt(model.messages ?? 0))
-                                    ))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                    SettingsSection(title: NSLocalizedString("By model", comment: "")) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(models) { model in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(model.providerID ?? "?") · \(model.modelID ?? "?")")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .lineLimit(1)
+                                        Text(String(
+                                            format: NSLocalizedString("%lld messages", comment: ""),
+                                            Int64(safeInt(model.messages ?? 0))
+                                        ))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(String(format: "$%.2f", model.cost ?? 0))
+                                        .font(.callout.weight(.medium))
                                 }
-                                Spacer()
-                                Text(String(format: "$%.2f", model.cost ?? 0))
-                                    .font(.callout.weight(.medium))
-                            }
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 10)
-                            if model.id != models.last?.id {
-                                Divider()
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 10)
+                                if model.id != models.last?.id {
+                                    Divider()
+                                }
                             }
                         }
+                        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8))
                     }
-                    .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.canvas)
         .onAppear {
             Task { await store.loadUsage() }
         }
@@ -1255,6 +1457,14 @@ private struct UsageSettingsPane: View {
                 .foregroundStyle(.secondary)
         }
     }
+
+    private func emptyRow(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 12)
+    }
 }
 
 // MARK: - About
@@ -1262,27 +1472,31 @@ private struct UsageSettingsPane: View {
 private struct AboutSettingsPane: View {
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    Image(nsImage: NSApp.applicationIconImage)
-                        .resizable()
-                        .frame(width: 64, height: 64)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(NSLocalizedString("DevEco Code Desktop", comment: ""))
-                            .font(.title3.weight(.semibold))
-                        Text(String(
-                            format: NSLocalizedString("Version %@ (%@)", comment: ""),
-                            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?",
-                            Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-                        ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 16) {
+                SettingsSection(
+                    title: NSLocalizedString("DevEco Code Desktop", comment: ""),
+                    subtitle: String(
+                        format: NSLocalizedString("Version %@ (%@)", comment: ""),
+                        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?",
+                        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+                    )
+                ) {
+                    HStack(spacing: 12) {
+                        Image(nsImage: NSApp.applicationIconImage)
+                            .resizable()
+                            .frame(width: 56, height: 56)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(NSLocalizedString("A native macOS client for the local deveco CLI — sessions, streaming, approvals, diffs, and model management.", comment: ""))
+                                .font(.callout)
+                            Text(NSLocalizedString("Protocol and UX reference: opencode (MIT) and OpenAI Codex (Apache-2.0). Design learned from their public sources; all code here is original Swift.", comment: ""))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
 
-                Divider()
-
-                VStack(alignment: .leading, spacing: 4) {
+                SettingsSection(title: NSLocalizedString("Build Information", comment: "")) {
+                    VStack(alignment: .leading, spacing: 6) {
                     infoRow(
                         NSLocalizedString("Bundle ID", comment: "About"),
                         Bundle.main.bundleIdentifier ?? "—"
@@ -1299,32 +1513,24 @@ private struct AboutSettingsPane: View {
                         NSLocalizedString("Git commit", comment: "About"),
                         Bundle.main.object(forInfoDictionaryKey: "DevEcoGitCommit") as? String ?? "—"
                     )
+                    }
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
 
-                Divider()
-
-                Text(NSLocalizedString("A native macOS client for the local deveco CLI — sessions, streaming, approvals, diffs, and model management.", comment: ""))
-                    .font(.callout)
-                Text(NSLocalizedString("Protocol and UX reference: opencode (MIT) and OpenAI Codex (Apache-2.0). Design learned from their public sources; all code here is original Swift.", comment: ""))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Divider()
-
-                Text(String(
+                SettingsSection(title: NSLocalizedString("Diagnostics", comment: "")) {
+                    Text(String(
                     format: NSLocalizedString("Logs: %@", comment: ""),
                     "`log stream --predicate 'subsystem == \"com.local.deveco-codesktop\"'`"
-                ))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.canvas)
     }
 
     private func infoRow(_ label: String, _ value: String) -> some View {

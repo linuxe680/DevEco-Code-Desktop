@@ -14,13 +14,7 @@ final class MenuBarIcon {
         self.server = server
         self.store = store
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        // Template SF Symbol, not the colored app icon: the system recolors it
-        // for light/dark menu bars and accent settings. An 18pt squircle of
-        // the full-color icon turns into a smudge on a dark menu bar.
-        let base = NSImage(systemSymbolName: "terminal", accessibilityDescription: "DevEco Code Desktop")
-        let image = base?.withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
-        image?.isTemplate = true
-        item.button?.image = image
+        applyIcon()
         item.button?.imageScaling = .scaleProportionallyDown
         item.button?.target = self
         item.button?.action = #selector(openMainPanel)
@@ -31,6 +25,17 @@ final class MenuBarIcon {
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _, _ in self?.rebuildMenu() }
             .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .menuBarIconStyleDidChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.applyIcon() }
+            .store(in: &cancellables)
+    }
+
+    private func applyIcon() {
+        // Template SF Symbol, not the colored app icon: the system recolors it
+        // for light/dark menu bars and accent settings.
+        item.button?.image = AppSettings.menuBarIconStyle.image
     }
 
     private func rebuildMenu() {

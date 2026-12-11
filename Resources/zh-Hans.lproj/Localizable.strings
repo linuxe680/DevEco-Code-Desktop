@@ -713,3 +713,36 @@
 "A provider with this ID already exists. Choose another ID." = "已存在使用此 ID 的供应商，请换一个 ID。";
 "Model ID cannot be changed after creation." = "模型 ID 创建后不可更改。";
 "Update cancelled — try again." = "更新已取消——请重试。";
+
+/* 设置：外观与图标 */
+"Theme" = "主题";
+"App Icon" = "应用图标";
+"Choose the icon shown in the Dock and Finder." = "选择 Dock 和访达中显示的应用图标。";
+"Apply this app icon" = "应用此图标";
+"Indigo Cobra" = "靛蓝眼镜蛇";
+"Graphite Cobra" = "石墨眼镜蛇";
+"Menu Bar Icon" = "菜单栏图标";
+"Template symbols follow the menu bar appearance automatically." = "模板符号会自动跟随菜单栏明暗外观。";
+"Terminal" = "终端";
+"Code" = "代码";
+"Startup & Quit" = "启动与退出";
+"Control how the app and local server behave." = "控制应用与本地服务的启动和退出行为。";
+
+/* 设置：重构后的分组 */
+"Skills, agents and MCP servers discovered from the local deveco CLI." = "从本地 deveco CLI 发现的技能、Agent 和 MCP 服务。";
+"Leave empty to auto-detect from common install paths and PATH." = "留空则从常见安装路径和 PATH 自动探测。";
+"Optional override when deveco cannot find Node on PATH." = "当 deveco 找不到 PATH 中的 Node 时，可在此手动指定。";
+"Server Startup" = "服务启动";
+"The managed local deveco server boots with the app." = "本地 deveco 服务随应用一起启动。";
+"Diagnostics" = "诊断";
+"Inspect logs or copy a report for support." = "查看日志或复制报告以寻求帮助。";
+"Archive the deveco data directory. Restoring replaces current data and restarts the server." = "归档 deveco 数据目录。恢复会替换当前数据并重启服务。";
+"Composer behavior and transcript rendering." = "输入与会话渲染行为。";
+"Notifications" = "通知";
+"Alerts for completed generations." = "生成完成时的提醒。";
+"History & Text" = "历史与文字";
+"Prompt recall and transcript typography." = "提示历史与会话排版。";
+"Preselected in the chat header. Server default is used when unset." = "在会话标题栏预选；留空则使用服务端默认模型。";
+"Aggregate activity reported by the local deveco server." = "本地 deveco 服务汇总的活动数据。";
+"No usage data yet." = "暂无用量数据。";
+"Build Information" = "构建信息";

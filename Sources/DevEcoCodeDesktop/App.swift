@@ -41,13 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // previous icon for this bundle id until a full logout/restart.
         // Read the .icns off the main thread: it is a few hundred KB and its
         // read used to sit in the middle of the first-launch critical path.
-        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") {
-            Task.detached(priority: .utility) {
-                // Decode off the main actor too; only the assignment needs it.
-                guard let icon = NSImage(contentsOf: url) else { return }
-                await MainActor.run { NSApp.applicationIconImage = icon }
-            }
-        }
+        applySelectedAppIcon()
     }
 
     private func ensureMainWindowVisible(after delay: TimeInterval, attempt: Int = 0) {
@@ -57,6 +51,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if WindowAccessor.openMainWindow() { return }
             guard attempt < 3 else { return }
             self.ensureMainWindowVisible(after: 0.5, attempt: attempt + 1)
+        }
+    }
+
+    private func applySelectedAppIcon() {
+        let style = AppSettings.appIconStyle
+        guard let url = Bundle.main.url(forResource: style.resourceName, withExtension: "icns") else { return }
+        Task.detached(priority: .utility) {
+            // Decode off the main actor too; only the assignment needs it.
+            guard let icon = NSImage(contentsOf: url) else { return }
+            await MainActor.run { NSApp.applicationIconImage = icon }
         }
     }
 
