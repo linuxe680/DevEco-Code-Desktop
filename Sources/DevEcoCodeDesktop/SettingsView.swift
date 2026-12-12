@@ -414,7 +414,7 @@ private struct GeneralSettingsPane: View {
     @AppStorage(AppSettings.Keys.appIconStyle)
     private var appIconStyleRaw = AppIconStyle.indigo.rawValue
     @AppStorage(AppSettings.Keys.menuBarIconStyle)
-    private var menuBarIconStyleRaw = MenuBarIconStyle.terminal.rawValue
+    private var menuBarIconStyleRaw = MenuBarIconStyle.cobra.rawValue
 
     @State private var launchAtLogin = LoginItemManager.isEnabled
     @State private var launchError: String?
@@ -465,8 +465,7 @@ private struct GeneralSettingsPane: View {
                                 NotificationCenter.default.post(name: .menuBarIconStyleDidChange, object: nil)
                             } label: {
                                 VStack(spacing: 6) {
-                                    Image(systemName: style.symbolName)
-                                        .font(.system(size: 17))
+                                    menuBarIconPreview(style)
                                         .frame(width: 38, height: 32)
                                         .background(
                                             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -585,6 +584,20 @@ private struct GeneralSettingsPane: View {
         guard let url = Bundle.main.url(forResource: style.resourceName, withExtension: "icns"),
               let icon = NSImage(contentsOf: url) else { return }
         NSApp.applicationIconImage = icon
+    }
+
+    @ViewBuilder
+    private func menuBarIconPreview(_ style: MenuBarIconStyle) -> some View {
+        if let image = style.image {
+            Image(nsImage: image)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(.primary)
+        } else {
+            Image(systemName: "questionmark")
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

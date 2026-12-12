@@ -76,6 +76,8 @@ COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   || /usr/libexec/PlistBuddy -c "Set :DevEcoGitCommit $COMMIT" "$APP/Contents/Info.plist"
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/Resources/AppIconGraphite.icns" "$APP/Contents/Resources/AppIconGraphite.icns"
+cp "$ROOT/Resources/MenuBarIcon.png" "$APP/Contents/Resources/"
+cp "$ROOT/Resources/MenuBarIcon@2x.png" "$APP/Contents/Resources/"
 cp -R "$ROOT/Resources/zh-Hans.lproj" "$APP/Contents/Resources/"
 cp -R "$ROOT/Resources/en.lproj" "$APP/Contents/Resources/"
 

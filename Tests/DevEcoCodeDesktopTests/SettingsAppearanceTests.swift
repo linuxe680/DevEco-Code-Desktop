@@ -38,17 +38,20 @@ final class SettingsAppearanceTests: XCTestCase {
         )
     }
 
-    func testMenuBarIconStylesUseTemplateSymbols() {
+    func testMenuBarIconDefaultsToCobraAndCodeFallbackIsTemplate() {
         XCTAssertEqual(MenuBarIconStyle.allCases.count, 2)
+        XCTAssertEqual(MenuBarIconStyle.allCases.first, .cobra)
         for style in MenuBarIconStyle.allCases {
             AppSettings.menuBarIconStyle = style
             XCTAssertEqual(AppSettings.menuBarIconStyle, style)
-            let image = style.image
-            XCTAssertNotNil(image, "\(style.symbolName) must exist on this macOS version")
-            XCTAssertEqual(image?.isTemplate, true)
+            if style == .code {
+                let image = style.image
+                XCTAssertNotNil(image, "\(style.id) must resolve an icon")
+                XCTAssertEqual(image?.isTemplate, true)
+            }
         }
         XCTAssertEqual(
-            Set(MenuBarIconStyle.allCases.map(\.symbolName)).count,
+            Set(MenuBarIconStyle.allCases.map(\.id)).count,
             MenuBarIconStyle.allCases.count
         )
     }
@@ -65,6 +68,13 @@ final class SettingsAppearanceTests: XCTestCase {
             XCTAssertTrue(
                 FileManager.default.fileExists(atPath: icon.path),
                 "missing bundled icon \(icon.lastPathComponent)"
+            )
+        }
+        for name in ["MenuBarIcon.png", "MenuBarIcon@2x.png"] {
+            let icon = repoRoot.appendingPathComponent("Resources").appendingPathComponent(name)
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: icon.path),
+                "missing menu bar icon \(icon.lastPathComponent)"
             )
         }
     }
