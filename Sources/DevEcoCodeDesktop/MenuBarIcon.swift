@@ -15,7 +15,7 @@ final class MenuBarIcon {
         self.store = store
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         applyIcon()
-        item.button?.imageScaling = .scaleProportionallyDown
+        item.button?.imageScaling = .scaleNone
         item.button?.target = self
         item.button?.action = #selector(openMainPanel)
         rebuildMenu()
@@ -34,7 +34,7 @@ final class MenuBarIcon {
         let image = NSImage(named: NSImage.Name("MenuBarIcon"))
             ?? NSImage(contentsOfFile: Bundle.main.bundlePath + "/Contents/Resources/MenuBarIcon.png")
         image?.isTemplate = true
-        image?.size = NSSize(width: 18, height: 18)
+        image?.size = NSSize(width: 20, height: 20)
         item.button?.image = image
     }
 
