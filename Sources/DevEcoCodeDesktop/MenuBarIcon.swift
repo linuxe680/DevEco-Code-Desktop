@@ -26,16 +26,16 @@ final class MenuBarIcon {
             .sink { [weak self] _, _, _ in self?.rebuildMenu() }
             .store(in: &cancellables)
 
-        NotificationCenter.default.publisher(for: .menuBarIconStyleDidChange)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.applyIcon() }
-            .store(in: &cancellables)
     }
 
     private func applyIcon() {
-        // Template SF Symbol, not the colored app icon: the system recolors it
-        // for light/dark menu bars and accent settings.
-        item.button?.image = AppSettings.menuBarIconStyle.image
+        // The original menu-bar cobra template: macOS tints it like system
+        // glyphs so it stays legible on light and dark menu bars.
+        let image = NSImage(named: NSImage.Name("MenuBarIcon"))
+            ?? NSImage(contentsOfFile: Bundle.main.bundlePath + "/Contents/Resources/MenuBarIcon.png")
+        image?.isTemplate = true
+        image?.size = NSSize(width: 18, height: 18)
+        item.button?.image = image
     }
 
     private func rebuildMenu() {

@@ -3,12 +3,10 @@ import XCTest
 
 final class SettingsAppearanceTests: XCTestCase {
     private var savedAppIcon: String?
-    private var savedMenuBarIcon: String?
 
     override func setUp() {
         super.setUp()
         savedAppIcon = UserDefaults.standard.string(forKey: AppSettings.Keys.appIconStyle)
-        savedMenuBarIcon = UserDefaults.standard.string(forKey: AppSettings.Keys.menuBarIconStyle)
     }
 
     override func tearDown() {
@@ -16,11 +14,6 @@ final class SettingsAppearanceTests: XCTestCase {
             UserDefaults.standard.set(savedAppIcon, forKey: AppSettings.Keys.appIconStyle)
         } else {
             UserDefaults.standard.removeObject(forKey: AppSettings.Keys.appIconStyle)
-        }
-        if let savedMenuBarIcon {
-            UserDefaults.standard.set(savedMenuBarIcon, forKey: AppSettings.Keys.menuBarIconStyle)
-        } else {
-            UserDefaults.standard.removeObject(forKey: AppSettings.Keys.menuBarIconStyle)
         }
         super.tearDown()
     }
@@ -35,24 +28,6 @@ final class SettingsAppearanceTests: XCTestCase {
             Set(AppIconStyle.allCases.map(\.resourceName)).count,
             AppIconStyle.allCases.count,
             "each selectable app icon must use a distinct resource"
-        )
-    }
-
-    func testMenuBarIconDefaultsToCobraAndCodeFallbackIsTemplate() {
-        XCTAssertEqual(MenuBarIconStyle.allCases.count, 2)
-        XCTAssertEqual(MenuBarIconStyle.allCases.first, .cobra)
-        for style in MenuBarIconStyle.allCases {
-            AppSettings.menuBarIconStyle = style
-            XCTAssertEqual(AppSettings.menuBarIconStyle, style)
-            if style == .code {
-                let image = style.image
-                XCTAssertNotNil(image, "\(style.id) must resolve an icon")
-                XCTAssertEqual(image?.isTemplate, true)
-            }
-        }
-        XCTAssertEqual(
-            Set(MenuBarIconStyle.allCases.map(\.id)).count,
-            MenuBarIconStyle.allCases.count
         )
     }
 

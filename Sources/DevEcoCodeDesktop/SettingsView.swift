@@ -413,8 +413,6 @@ private struct GeneralSettingsPane: View {
     private var appAppearanceRaw = AppAppearance.dark.rawValue
     @AppStorage(AppSettings.Keys.appIconStyle)
     private var appIconStyleRaw = AppIconStyle.indigo.rawValue
-    @AppStorage(AppSettings.Keys.menuBarIconStyle)
-    private var menuBarIconStyleRaw = MenuBarIconStyle.cobra.rawValue
 
     @State private var launchAtLogin = LoginItemManager.isEnabled
     @State private var launchError: String?
@@ -467,42 +465,6 @@ private struct GeneralSettingsPane: View {
                     subtitle: NSLocalizedString("Choose the icon shown in the Dock and Finder.", comment: "")
                 ) {
                     iconPicker
-                }
-
-                SettingsSection(
-                    title: NSLocalizedString("Menu Bar Icon", comment: ""),
-                    subtitle: NSLocalizedString("Template symbols follow the menu bar appearance automatically.", comment: "")
-                ) {
-                    HStack(spacing: 10) {
-                        ForEach(MenuBarIconStyle.allCases) { style in
-                            Button {
-                                menuBarIconStyleRaw = style.rawValue
-                                AppSettings.menuBarIconStyle = style
-                                NotificationCenter.default.post(name: .menuBarIconStyleDidChange, object: nil)
-                            } label: {
-                                VStack(spacing: 6) {
-                                    menuBarIconPreview(style)
-                                        .frame(width: 38, height: 32)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .fill(menuBarIconStyleRaw == style.rawValue
-                                                      ? Theme.refinedIconFill : Theme.chipFill)
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .stroke(menuBarIconStyleRaw == style.rawValue
-                                                        ? Color.accentColor.opacity(0.45)
-                                                        : Theme.hairline)
-                                        )
-                                    Text(style.label)
-                                        .font(.caption2)
-                                        .foregroundStyle(menuBarIconStyleRaw == style.rawValue ? .primary : .secondary)
-                                }
-                                .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
                 }
 
                 SettingsSection(
@@ -611,19 +573,6 @@ private struct GeneralSettingsPane: View {
         NSApp.applicationIconImage = icon
     }
 
-    @ViewBuilder
-    private func menuBarIconPreview(_ style: MenuBarIconStyle) -> some View {
-        if let image = style.image {
-            Image(nsImage: image)
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(.primary)
-        } else {
-            Image(systemName: "questionmark")
-                .foregroundStyle(.secondary)
-        }
-    }
 }
 
 // MARK: - Server

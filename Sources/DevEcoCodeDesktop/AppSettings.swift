@@ -48,39 +48,6 @@ enum AppIconStyle: String, CaseIterable, Identifiable {
     }
 }
 
-enum MenuBarIconStyle: String, CaseIterable, Identifiable {
-    case cobra, code
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .cobra: return NSLocalizedString("Cobra", comment: "menu bar icon style")
-        case .code: return NSLocalizedString("Code", comment: "menu bar icon style")
-        }
-    }
-
-    var image: NSImage? {
-        switch self {
-        case .cobra:
-            let image = NSImage(named: NSImage.Name("MenuBarIcon"))
-                ?? NSImage(contentsOfFile: Bundle.main.bundlePath + "/Contents/Resources/MenuBarIcon.png")
-            guard let image else { return nil }
-            image.isTemplate = true
-            image.size = NSSize(width: 18, height: 18)
-            return image
-        case .code:
-            let image = NSImage(
-                systemSymbolName: "chevron.left.forwardslash.chevron.right",
-                accessibilityDescription: "DevEco Code Desktop"
-            )
-            let sized = image?.withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
-            sized?.isTemplate = true
-            return sized
-        }
-    }
-}
-
 enum SessionSortOrder: String, CaseIterable, Identifiable {
     case recent, title
 
@@ -112,7 +79,6 @@ extension Notification.Name {
     /// UserDefaults is not observable; open Settings panes need this to keep
     /// the "Clear Prompt History" button in sync with chat-window sends.
     static let promptHistoryDidChange = Notification.Name("com.deveco.promptHistoryDidChange")
-    static let menuBarIconStyleDidChange = Notification.Name("com.deveco.menuBarIconStyleDidChange")
 }
 
 enum AppSettings {
@@ -147,7 +113,6 @@ enum AppSettings {
         static let appLanguage = "appLanguage"
         static let appAppearance = "appAppearance"
         static let appIconStyle = "appIconStyle"
-        static let menuBarIconStyle = "menuBarIconStyle"
         static let savedPermissionRules = "savedPermissionRules"
         static let deniedPermissionRules = "deniedPermissionRules"
     }
@@ -170,7 +135,6 @@ enum AppSettings {
             Keys.savePromptHistory: true,
             Keys.appAppearance: AppAppearance.dark.rawValue,
             Keys.appIconStyle: AppIconStyle.indigo.rawValue,
-            Keys.menuBarIconStyle: MenuBarIconStyle.cobra.rawValue,
             Keys.sessionSort: SessionSortOrder.recent.rawValue,
             Keys.sidebarHidden: false,
         ])
@@ -312,11 +276,6 @@ enum AppSettings {
     static var appIconStyle: AppIconStyle {
         get { AppIconStyle(rawValue: UserDefaults.standard.string(forKey: Keys.appIconStyle) ?? "") ?? .indigo }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: Keys.appIconStyle) }
-    }
-
-    static var menuBarIconStyle: MenuBarIconStyle {
-        get { MenuBarIconStyle(rawValue: UserDefaults.standard.string(forKey: Keys.menuBarIconStyle) ?? "") ?? .cobra }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: Keys.menuBarIconStyle) }
     }
 
     static func applyAppearanceOverride() {
