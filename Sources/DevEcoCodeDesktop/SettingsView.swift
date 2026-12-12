@@ -40,8 +40,7 @@ struct SettingsView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 Label(NSLocalizedString("Settings", comment: ""), systemImage: "gearshape.2")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
@@ -59,6 +58,7 @@ struct SettingsView: View {
                                 .frame(width: 18)
                             Text(pane.title)
                                 .font(.system(size: 12.5, weight: selection == pane ? .semibold : .regular))
+                                .fixedSize(horizontal: true, vertical: false)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 10)
@@ -73,11 +73,9 @@ struct SettingsView: View {
                     .foregroundStyle(selection == pane ? Color.primary : Color.secondary)
                 }
                 Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 18)
             }
             .frame(width: 184)
+            .padding(.bottom, 14)
             .background(Theme.sidebarFill)
 
             Divider()
@@ -96,7 +94,6 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 1000, height: 780)
         .frame(minWidth: 900, minHeight: 680)
         .background(Theme.canvas)
     }
