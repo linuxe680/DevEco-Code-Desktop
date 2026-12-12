@@ -38,9 +38,9 @@ final class SettingsAppearanceTests: XCTestCase {
         )
     }
 
-    func testMenuBarIconDefaultsToCobraAndCodeFallbackIsTemplate() {
+    func testMenuBarIconDefaultsToAppIconAndCodeFallbackIsTemplate() {
         XCTAssertEqual(MenuBarIconStyle.allCases.count, 2)
-        XCTAssertEqual(MenuBarIconStyle.allCases.first, .cobra)
+        XCTAssertEqual(MenuBarIconStyle.allCases.first, .appIcon)
         for style in MenuBarIconStyle.allCases {
             AppSettings.menuBarIconStyle = style
             XCTAssertEqual(AppSettings.menuBarIconStyle, style)

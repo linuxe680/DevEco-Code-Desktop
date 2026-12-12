@@ -414,7 +414,7 @@ private struct GeneralSettingsPane: View {
     @AppStorage(AppSettings.Keys.appIconStyle)
     private var appIconStyleRaw = AppIconStyle.indigo.rawValue
     @AppStorage(AppSettings.Keys.menuBarIconStyle)
-    private var menuBarIconStyleRaw = MenuBarIconStyle.cobra.rawValue
+    private var menuBarIconStyleRaw = MenuBarIconStyle.appIcon.rawValue
 
     @State private var launchAtLogin = LoginItemManager.isEnabled
     @State private var launchError: String?
