@@ -93,7 +93,8 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 720, height: 600)
+        .frame(width: 900, height: 720)
+        .frame(minWidth: 820, minHeight: 640)
         .background(Theme.canvas)
     }
 }
