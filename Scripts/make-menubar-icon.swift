@@ -44,7 +44,7 @@ for y in 0..<render {
     }
 }
 
-let grow = 9 // enough to merge the scales without filling the negative space
+let grow = 3 // keep the head and coil crisp at 18 px without filling gaps
 var horizontal = [Bool](repeating: false, count: render * render)
 for y in 0..<render {
     let base = y * render
