@@ -49,23 +49,24 @@ enum AppIconStyle: String, CaseIterable, Identifiable {
 }
 
 enum MenuBarIconStyle: String, CaseIterable, Identifiable {
-    case appIcon, code
+    case cobra, code
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .appIcon: return NSLocalizedString("App Icon", comment: "menu bar icon style")
+        case .cobra: return NSLocalizedString("Cobra", comment: "menu bar icon style")
         case .code: return NSLocalizedString("Code", comment: "menu bar icon style")
         }
     }
 
     var image: NSImage? {
         switch self {
-        case .appIcon:
-            let image = NSImage(named: NSImage.Name("AppIcon"))
-                ?? NSImage(contentsOfFile: Bundle.main.bundlePath + "/Contents/Resources/AppIcon.icns")
+        case .cobra:
+            let image = NSImage(named: NSImage.Name("MenuBarIcon"))
+                ?? NSImage(contentsOfFile: Bundle.main.bundlePath + "/Contents/Resources/MenuBarIcon.png")
             guard let image else { return nil }
+            image.isTemplate = true
             image.size = NSSize(width: 18, height: 18)
             return image
         case .code:
@@ -169,7 +170,7 @@ enum AppSettings {
             Keys.savePromptHistory: true,
             Keys.appAppearance: AppAppearance.dark.rawValue,
             Keys.appIconStyle: AppIconStyle.indigo.rawValue,
-            Keys.menuBarIconStyle: MenuBarIconStyle.appIcon.rawValue,
+            Keys.menuBarIconStyle: MenuBarIconStyle.cobra.rawValue,
             Keys.sessionSort: SessionSortOrder.recent.rawValue,
             Keys.sidebarHidden: false,
         ])
@@ -314,7 +315,7 @@ enum AppSettings {
     }
 
     static var menuBarIconStyle: MenuBarIconStyle {
-        get { MenuBarIconStyle(rawValue: UserDefaults.standard.string(forKey: Keys.menuBarIconStyle) ?? "") ?? .appIcon }
+        get { MenuBarIconStyle(rawValue: UserDefaults.standard.string(forKey: Keys.menuBarIconStyle) ?? "") ?? .cobra }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: Keys.menuBarIconStyle) }
     }
 

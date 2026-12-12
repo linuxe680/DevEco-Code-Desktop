@@ -9,7 +9,7 @@ import Foundation
 // Usage: swift Scripts/make-menubar-icon.swift Resources
 
 let resources = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-let svgURL = resources.appendingPathComponent("menu-snake.svg")
+let svgURL = resources.appendingPathComponent("snake-cobra.svg")
 guard let svg = NSImage(contentsOf: svgURL) else {
     fatalError("Could not read \(svgURL.path)")
 }
@@ -32,10 +32,9 @@ NSGraphicsContext.restoreGraphicsState()
 guard let raw = rep.bitmapData else { fatalError("No bitmap data") }
 let stride = rep.bytesPerRow
 
-// The detailed game-icons cobra turns to mush at 18 px: thin limbs, the
-// tongue and the scales vanish. Thicken the silhouette (a morphological max
-// filter) so those hairlines merge into a bold, simple shape that survives the
-// downscale, then keep only the mark's alpha.
+// The detailed cobra has fine scales that vanish at 18 px. Thicken the
+// silhouette (a morphological max filter) so the head, hood and coiled body
+// remain readable, then keep only the mark's alpha.
 let threshold = 40
 var mask = [Bool](repeating: false, count: render * render)
 for y in 0..<render {
@@ -45,7 +44,7 @@ for y in 0..<render {
     }
 }
 
-let grow = 4 // the purpose-built mark is already bold; just soften the downscale
+let grow = 9 // enough to merge the scales without filling the negative space
 var horizontal = [Bool](repeating: false, count: render * render)
 for y in 0..<render {
     let base = y * render
