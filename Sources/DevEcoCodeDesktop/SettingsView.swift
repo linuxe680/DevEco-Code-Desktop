@@ -426,24 +426,40 @@ private struct GeneralSettingsPane: View {
                     title: NSLocalizedString("Appearance", comment: ""),
                     subtitle: NSLocalizedString("Takes effect after relaunch.", comment: "")
                 ) {
-                    Picker(NSLocalizedString("Theme", comment: ""), selection: $appAppearanceRaw) {
-                        ForEach(AppAppearance.allCases) { appearance in
-                            Text(appearance.label).tag(appearance.rawValue)
+                    HStack(spacing: 12) {
+                        Text(NSLocalizedString("Theme", comment: ""))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 56, alignment: .leading)
+                        Picker("", selection: $appAppearanceRaw) {
+                            ForEach(AppAppearance.allCases) { appearance in
+                                Text(appearance.label).tag(appearance.rawValue)
+                            }
                         }
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: appAppearanceRaw) { _ in
-                        AppSettings.applyAppearanceOverride()
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 300)
+                        .onChange(of: appAppearanceRaw) { _ in
+                            AppSettings.applyAppearanceOverride()
+                        }
+                        Spacer(minLength: 0)
                     }
 
-                    Picker(NSLocalizedString("Language", comment: ""), selection: $appLanguageRaw) {
-                        Text(NSLocalizedString("Follow system", comment: "")).tag("system")
-                        Text("简体中文").tag("zh-Hans")
-                        Text("English").tag("en")
+                    HStack(spacing: 12) {
+                        Text(NSLocalizedString("Language", comment: ""))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 56, alignment: .leading)
+                        Picker("", selection: $appLanguageRaw) {
+                            Text(NSLocalizedString("Follow system", comment: "")).tag("system")
+                            Text("简体中文").tag("zh-Hans")
+                            Text("English").tag("en")
+                        }
+                        .labelsHidden()
+                        .frame(width: 300)
+                        Spacer(minLength: 0)
                     }
-                    .onChange(of: appLanguageRaw) { _ in
-                        AppSettings.applyLanguageOverride()
-                    }
+                    .onChange(of: appLanguageRaw) { _ in AppSettings.applyLanguageOverride() }
                 }
 
                 SettingsSection(
@@ -493,11 +509,20 @@ private struct GeneralSettingsPane: View {
                     title: NSLocalizedString("Startup & Quit", comment: ""),
                     subtitle: NSLocalizedString("Control how the app and local server behave.", comment: "")
                 ) {
-                    Picker(NSLocalizedString("When app quits:", comment: ""), selection: $quitBehaviorRaw) {
-                        Text(NSLocalizedString("Stop server", comment: "")).tag(QuitBehavior.stopServer.rawValue)
-                        Text(NSLocalizedString("Keep server running", comment: "")).tag(QuitBehavior.keepRunning.rawValue)
+                    HStack(spacing: 12) {
+                        Text(NSLocalizedString("When app quits:", comment: ""))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 92, alignment: .leading)
+                        Picker("", selection: $quitBehaviorRaw) {
+                            Text(NSLocalizedString("Stop server", comment: "")).tag(QuitBehavior.stopServer.rawValue)
+                            Text(NSLocalizedString("Keep server running", comment: "")).tag(QuitBehavior.keepRunning.rawValue)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 360)
+                        Spacer(minLength: 0)
                     }
-                    .pickerStyle(.segmented)
                     Text(NSLocalizedString("Keeping the server running lets the next launch skip the boot wait, but the deveco process stays alive in the background.", comment: ""))
                         .font(.caption)
                         .foregroundStyle(.secondary)
