@@ -3,6 +3,46 @@ import SwiftUI
 @testable import DevEcoCodeDesktop
 
 final class ModelTests: XCTestCase {
+    func testModelPickerBoundsCatalogGroupsAndPinsDeveco() {
+        var choices: [ModelChoice] = []
+        for index in 0..<80 {
+            choices.append(ModelChoice(
+                id: "deveco/model-\(index)",
+                provider: "deveco",
+                name: "Model \(index)"
+            ))
+        }
+        for providerIndex in 0..<30 {
+            for modelIndex in 0..<60 {
+                choices.append(ModelChoice(
+                    id: "provider-\(providerIndex)/model-\(modelIndex)",
+                    provider: "provider-\(providerIndex)",
+                    name: "Model \(modelIndex)"
+                ))
+            }
+        }
+
+        let groups = ChatView.groupModelChoices(choices, query: "", recentIDs: [])
+        XCTAssertEqual(groups.count, 12)
+        XCTAssertEqual(groups.first?.provider, "deveco")
+        XCTAssertEqual(groups.first?.choices.count, 40)
+        XCTAssertTrue(groups.allSatisfy { $0.choices.count <= 40 })
+    }
+
+    func testModelPickerSearchStillFindsEveryMatch() {
+        let choices = (0..<120).map { index in
+            ModelChoice(
+                id: "provider/model-\(index)",
+                provider: "provider",
+                name: "DeepSeek \(index)"
+            )
+        }
+
+        let groups = ChatView.groupModelChoices(choices, query: "deepseek", recentIDs: [])
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups.first?.choices.count, 120)
+    }
+
     func testJSONValueDecoding() throws {
         let json = #"{"name":"x","count":3,"on":true,"tags":["a"],"nested":{"k":null}}"#
         let value = try JSONDecoder.deveco.decode(JSONValue.self, from: Data(json.utf8))
@@ -105,6 +145,24 @@ final class ModelTests: XCTestCase {
         }
         XCTAssertTrue(SessionAccessMode.allowAll.rules.allSatisfy { $0.action == "allow" })
         XCTAssertTrue(SessionAccessMode.ask.rules.allSatisfy { $0.action == "ask" })
+    }
+
+    func testDefaultAccessModeDefaultsToAskAndPersists() {
+        let key = AppSettings.Keys.defaultAccessMode
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved {
+                UserDefaults.standard.set(saved, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+
+        UserDefaults.standard.removeObject(forKey: key)
+        XCTAssertEqual(AppSettings.defaultAccessMode, .ask)
+
+        AppSettings.defaultAccessMode = .allowAll
+        XCTAssertEqual(AppSettings.defaultAccessMode, .allowAll)
     }
 
     func testPartWithoutIDGetsStableIdentity() throws {
@@ -359,6 +417,10 @@ final class ModelTests: XCTestCase {
         let json = #"{"id":"s1","title":"New session"}"#
         let session = try JSONDecoder.deveco.decode(Session.self, from: Data(json.utf8))
         XCTAssertEqual(session.displayTitle, NSLocalizedString("New session", comment: ""))
+        XCTAssertTrue(Session.displayTitleIsPlaceholder("New session"))
+        XCTAssertTrue(Session.displayTitleIsPlaceholder("新建会话"))
+        XCTAssertTrue(Session.displayTitleIsPlaceholder("untitled session"))
+        XCTAssertFalse(Session.displayTitleIsPlaceholder("计划需求"))
     }
 
     func testTodoItemDecode() throws {
@@ -474,6 +536,12 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(commands[0].name, "review")
         XCTAssertEqual(commands[0].source, "command")
         XCTAssertEqual(commands[1].source, "skill")
+        XCTAssertFalse(commands[0].isSkill)
+        XCTAssertTrue(commands[1].isSkill)
+        XCTAssertEqual(commands[0].paletteDisplay, "/review")
+        XCTAssertEqual(commands[1].paletteDisplay, "$commit")
+        XCTAssertEqual(commands[0].mentionText, "/review ")
+        XCTAssertEqual(commands[1].mentionText, "$commit ")
     }
 
     func testSessionParentIDDecode() throws {

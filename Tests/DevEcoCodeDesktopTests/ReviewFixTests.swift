@@ -57,10 +57,12 @@ final class ReviewFixTests: XCTestCase {
             arguments: nil,
             model: nil,
             variant: nil,
+            agent: "plan",
             attachments: []
         )
         let json = try XCTUnwrap(try XCTUnwrap(data).jsonObject() as? [String: Any])
         XCTAssertEqual(json["arguments"] as? String, "")
+        XCTAssertEqual(json["agent"] as? String, "plan")
         XCTAssertNil(json["parts"])
     }
 
@@ -69,11 +71,13 @@ final class ReviewFixTests: XCTestCase {
             text: "hello",
             model: "p/m",
             variant: "medium",
+            agent: "plan",
             attachments: []
         )
         let json = try XCTUnwrap(SessionStore.promptRequestBody(prompt)).jsonObject() as? [String: Any]
         let object = try XCTUnwrap(json)
         XCTAssertEqual(object["variant"] as? String, "medium")
+        XCTAssertEqual(object["agent"] as? String, "plan")
         XCTAssertEqual((object["parts"] as? [[String: Any]])?.first?["text"] as? String, "hello")
     }
 
@@ -82,6 +86,7 @@ final class ReviewFixTests: XCTestCase {
             text: "",
             model: nil,
             variant: nil,
+            agent: nil,
             attachments: [PendingAttachment(
                 mime: "image/png",
                 filename: "shot.png",

@@ -11,7 +11,9 @@ extension Notification.Name {
     static let toggleSidebar = Notification.Name("com.deveco.toggleSidebar")
     static let scrollTranscriptToTop = Notification.Name("com.deveco.scrollTranscriptToTop")
     static let scrollTranscriptToBottom = Notification.Name("com.deveco.scrollTranscriptToBottom")
-
+    static let openModelsSettings = Notification.Name("com.deveco.openModelsSettings")
+    static let insertSkill = Notification.Name("com.deveco.insertSkill")
+    static let insertSkillFromSettings = Notification.Name("com.deveco.insertSkillFromSettings")
 }
 
 extension NotificationCenter {
@@ -158,46 +160,15 @@ struct ContentView: View {
     @State private var windowNumber: Int?
     @EnvironmentObject var providers: ProviderStore
     @EnvironmentObject var tooling: ToolingStore
-    @State private var section: AppSection = .sessions
     @State private var showSwitcher = false
     @State private var workPanelOpen = false
     @State private var showSearch = false
+    @State private var pendingSkillName: String?
     @AppStorage(AppSettings.Keys.sidebarHidden) private var sidebarHidden = false
 
     var body: some View {
         VStack(spacing: 0) {
-            Group {
-                switch section {
-                case .sessions:
-                    HSplitView {
-                        if !sidebarHidden {
-                            SessionListView(section: $section)
-                                .frame(minWidth: 240, idealWidth: 275, maxWidth: 300)
-                        }
-                        ChatView(
-                            showSearch: $showSearch,
-                            section: $section,
-                            openWorkPanelTab: { tab in
-                                workPanelOpen = true
-                                store.setWorkPanelTab(tab)
-                                if let id = store.selectedSessionID {
-                                    store.workPanelOpenBySession[id] = true
-                                }
-                            },
-                            windowNumber: windowNumber
-                        )
-                            .frame(minWidth: 460)
-                        if workPanelOpen {
-                            WorkPanelView(isOpen: $workPanelOpen)
-                        }
-                    }
-                    .ignoresSafeArea(.container, edges: .top)
-                case .providers:
-                    ProvidersView(section: $section)
-                        .ignoresSafeArea(.container, edges: .top)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            mainWorkspace
 
             // The status strip sits under the panes so the sidebar and chat
             // headers keep the window's top edge (and the traffic lights).
@@ -210,45 +181,14 @@ struct ContentView: View {
 
             if store.updateAvailable {
                 Divider()
-                HStack {
-                    Image(systemName: "arrow.up.circle")
-                        .foregroundStyle(.blue)
-                    Text(NSLocalizedString("A new deveco version is available.", comment: ""))
-                        .font(.caption)
-                    Spacer()
-                    Button(NSLocalizedString("Dismiss", comment: "")) {
-                        store.updateAvailable = false
-                    }
-                    .controlSize(.small)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Theme.bannerInfo)
+                updateBanner
             }
             // The strip above already renders the server's own failure text.
             // Showing it again in this banner duplicated the same sentence at
             // the bottom of the window.
-            let bannerError = store.errorMessage ?? providers.errorMessage
-                ?? (server.state == .running ? server.errorMessage : nil)
-            if let error = bannerError {
+            if activeBannerError() != nil {
                 Divider()
-                HStack {
-                    Image(systemName: "exclamationmark.triangle")
-                    Text(UserFacingError.sanitize(error))
-                        .font(.caption)
-                        .lineLimit(2)
-                    Spacer()
-                    // The persistent status strip owns the Retry action for a
-                    // rejected stream; the banner only carries the diagnosis.
-                    Button(NSLocalizedString("Dismiss", comment: "")) {
-                        store.errorMessage = nil
-                        providers.errorMessage = nil
-                        server.errorMessage = nil
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Theme.bannerWarning)
+                bannerErrorView
             }
         }
         // Pull each pane's own top row up under the hidden titlebar so the
@@ -276,55 +216,27 @@ struct ContentView: View {
             store.availableModels = providers.allModelIDs
             store.repairStaleModelSelection()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openQuickSwitch)) { note in
-            guard isForThisWindow(note) else { return }
-            showSwitcher = true
+        .onChange(of: tooling.skills) { skills in
+            store.refreshCommandsWithToolingSkills(skills)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .exportSelectedSession)) { note in
-            guard isForThisWindow(note) else { return }
-            exportSession(store.selectedSession)
+        .onReceive(NotificationCenter.default.publisher(for: .openQuickSwitch), perform: handleQuickSwitch)
+        .onReceive(NotificationCenter.default.publisher(for: .exportSelectedSession), perform: handleExportSession)
+        .onReceive(NotificationCenter.default.publisher(for: .openWorkPanel), perform: handleOpenWorkPanel)
+        .onReceive(NotificationCenter.default.publisher(for: .openContextPanel), perform: handleOpenContextPanel)
+        .onReceive(NotificationCenter.default.publisher(for: .openConversationSearch), perform: handleOpenConversationSearch)
+        .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar), perform: handleToggleSidebar)
+        .onReceive(NotificationCenter.default.publisher(for: .insertSkill)) { note in
+            guard isForThisWindow(note), let name = note.object as? String else { return }
+            pendingSkillName = name
+            NotificationCenter.postToKeyWindow(.insertSkillFromSettings)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openWorkPanel)) { note in
-            guard isForThisWindow(note) else { return }
-            workPanelOpen = true
-            store.setWorkPanelTab(.review)
-            if let id = store.selectedSessionID {
-                store.workPanelOpenBySession[id] = true
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .openContextPanel)) { note in
-            guard isForThisWindow(note) else { return }
-            workPanelOpen = true
-            store.setWorkPanelTab(.context)
-            if let id = store.selectedSessionID {
-                store.workPanelOpenBySession[id] = true
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .openConversationSearch)) { note in
-            guard isForThisWindow(note) else { return }
-            section = .sessions
-            showSearch = true
-        }
-        .onChange(of: section) { newSection in
-            if newSection != .sessions, showSearch { showSearch = false }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar)) { note in
-            guard isForThisWindow(note) else { return }
-            if sidebarHidden {
-                sidebarHidden = false
-                section = .sessions
-            } else if section == .sessions {
-                sidebarHidden = true
-            } else {
-                section = .sessions
-            }
+        .onReceive(NotificationCenter.default.publisher(for: .insertSkillFromSettings)) { note in
+            guard isForThisWindow(note), let name = pendingSkillName else { return }
+            pendingSkillName = nil
+            store.insertSkillFromSettings(name)
         }
         .onChange(of: store.selectedSessionID) { id in
-            guard let id else {
-                workPanelOpen = false
-                return
-            }
-            workPanelOpen = store.workPanelOpenBySession[id] ?? false
+            syncWorkPanel(for: id)
         }
         .sheet(isPresented: $showSwitcher) {
             GlobalCommandPaletteView()
@@ -387,6 +299,124 @@ struct ContentView: View {
         })
     }
 
+    private func handleQuickSwitch(_ note: Notification) {
+        guard isForThisWindow(note) else { return }
+        showSwitcher = true
+    }
+
+    private func handleExportSession(_ note: Notification) {
+        guard isForThisWindow(note) else { return }
+        exportSession(store.selectedSession)
+    }
+
+    private func handleOpenWorkPanel(_ note: Notification) {
+        guard isForThisWindow(note) else { return }
+        workPanelOpen = true
+        store.setWorkPanelTab(.review)
+        if let id = store.selectedSessionID {
+            store.workPanelOpenBySession[id] = true
+        }
+    }
+
+    private func handleOpenContextPanel(_ note: Notification) {
+        guard isForThisWindow(note) else { return }
+        workPanelOpen = true
+        store.setWorkPanelTab(.context)
+        if let id = store.selectedSessionID {
+            store.workPanelOpenBySession[id] = true
+        }
+    }
+
+    private func handleOpenConversationSearch(_ note: Notification) {
+        guard isForThisWindow(note) else { return }
+        showSearch = true
+    }
+
+    private func handleToggleSidebar(_ note: Notification) {
+        guard isForThisWindow(note) else { return }
+        sidebarHidden.toggle()
+    }
+
+    private func syncWorkPanel(for id: String?) {
+        guard let id else {
+            workPanelOpen = false
+            return
+        }
+        let isOpen = store.workPanelOpenBySession[id] ?? false
+        workPanelOpen = isOpen
+    }
+
+    private var mainWorkspace: some View {
+        HSplitView {
+            if !sidebarHidden {
+                SessionListView()
+                    .frame(minWidth: 240, idealWidth: 275, maxWidth: 300)
+            }
+            ChatView(
+                showSearch: $showSearch,
+                section: .constant(.sessions),
+                openWorkPanelTab: { tab in
+                    workPanelOpen = true
+                    store.setWorkPanelTab(tab)
+                    if let id = store.selectedSessionID {
+                        store.workPanelOpenBySession[id] = true
+                    }
+                },
+                windowNumber: windowNumber
+            )
+                .frame(minWidth: 460)
+            if workPanelOpen {
+                WorkPanelView(isOpen: $workPanelOpen)
+            }
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var bannerErrorView: some View {
+        let error = activeBannerError() ?? ""
+        return HStack {
+            Image(systemName: "exclamationmark.triangle")
+            Text(UserFacingError.sanitize(error))
+                .font(.caption)
+                .lineLimit(2)
+            Spacer()
+            Button(NSLocalizedString("Dismiss", comment: "")) {
+                store.errorMessage = nil
+                providers.errorMessage = nil
+                server.errorMessage = nil
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Theme.bannerWarning)
+    }
+
+    private func activeBannerError() -> String? {
+        if let error = store.errorMessage { return error }
+        if let error = providers.errorMessage { return error }
+        guard server.state == .running else { return nil }
+        return server.errorMessage
+    }
+
+    private var updateBanner: some View {
+        HStack {
+            Image(systemName: "arrow.up.circle")
+                .foregroundStyle(.blue)
+            Text(NSLocalizedString("A new deveco version is available.", comment: ""))
+                .font(.caption)
+            Spacer()
+            Button(NSLocalizedString("Dismiss", comment: "")) {
+                store.updateAvailable = false
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Theme.bannerInfo)
+    }
+
     /// Legacy callers still post with `object: nil`; treat those as broadcast
     /// (the in-app toolbar buttons only affect the window they belong to via
     /// SwiftUI bindings, not through these notifications).
@@ -394,7 +424,12 @@ struct ContentView: View {
         NotificationCenter.isForThisWindow(note, windowNumber)
     }
 
-    static func openSettings() {
+    static func openSettings(pane: SettingsPane? = nil) {
+        if let pane {
+            SettingsNavigation.requestPane(pane)
+        } else {
+            UserDefaults.standard.removeObject(forKey: SettingsNavigation.requestedPaneKey)
+        }
         // The Settings scene adds a menu item automatically; this opens it
         // from the toolbar gear on every supported macOS version. macOS 11/12
         // only responds to the older preferences selector.
@@ -402,6 +437,11 @@ struct ContentView: View {
             return
         }
         NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+    }
+
+    static func openModelsSettings() {
+        openSettings(pane: .models)
+        NotificationCenter.default.post(name: .openModelsSettings, object: nil)
     }
 
     private func exportSession(_ session: Session?) {

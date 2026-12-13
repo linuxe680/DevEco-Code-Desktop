@@ -153,12 +153,16 @@ final class ComposerPaletteModel: ObservableObject {
     }
 
     func commandMatches(draft: String, commands: [DevCommand]) -> [DevCommand] {
-        guard draft.hasPrefix("/"), !commands.isEmpty else { return [] }
-        let typed = draft.dropFirst().split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
+        guard let token = ChatView.commandPaletteToken(in: draft), !commands.isEmpty else { return [] }
+        let marker = token.first == "$" ? "$" : "/"
+        let typed = token.dropFirst().lowercased()
         if typed.isEmpty {
-            return Array(commands.prefix(8))
+            return Array(commands.filter { marker == "$" ? $0.isSkill : !$0.isSkill }.prefix(8))
         }
-        return Array(commands.filter { $0.name.contains(typed.lowercased()) }.prefix(8))
+        return Array(commands.filter { command in
+            let matchesMarker = marker == "$" ? command.isSkill : !command.isSkill
+            return matchesMarker && command.name.lowercased().contains(typed)
+        }.prefix(8))
     }
 }
 

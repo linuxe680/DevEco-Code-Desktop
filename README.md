@@ -34,6 +34,9 @@ The build script signs with a persistent self-signed certificate (created once i
 - Drafts now survive quitting the app and are restored per session. Queues, attachments, model picks, and generating state stay isolated per session — switching chats never hijacks the composer.
 - Sort sessions by last updated or title; ⌘⇧P opens the command palette, ⌥⌘U jumps to the next unread session, and ⌘↑/⌘↓ jump through a long transcript.
 - `@` file mentions with 180 ms debounce (`/api/fs/find`), junk filtered (dot-directories, `node_modules`, logs/temp); Enter completes the highlighted candidate, and mentions work after line breaks. Slash commands (`/name args`) route to the command endpoint; Enter completes a half-typed command name.
+- **Agent modes**: the composer lists all primary agents the local server exposes, including Build, Plan, Goal, and Ask. The pick is saved per session and forwarded to `prompt_async` / `/command`.
+- **Skills & quick actions**: the composer `+` menu offers files, session modes, and server-provided skills; typing `$` in the draft shows skill completions. Slash commands and skills use the same Codex-like popup instead of checkmark menus.
+- **Approval mode**: the access selector next to `+` uses the same icon-and-chevron style as the mode picker. Choosing Ask or Full access also saves it as the default for new sessions; the default can be changed in Settings.
 - Image/file attachments: pasted images compress to ≤1568 px (pixel-accurate on Retina), oversized ones warn; files attach by reference, must live inside the project folder.
 
 **Transcript & rendering**
@@ -150,6 +153,9 @@ DevEco Code Desktop 是本机 `deveco` CLI 的原生 macOS 图形客户端。应
 - 草稿会跨重启保存并按会话恢复；队列、附件、模型选择、生成状态按会话完全隔离——切换会话不会劫持输入框。
 - 会话可按最近更新或标题排序；⌘⇧P 打开命令面板，⌥⌘U 跳到下一个未读会话，⌘↑/⌘↓ 在长会话中快速跳转。
 - `@` 文件引用：180ms 防抖（`/api/fs/find`），过滤隐藏目录/`node_modules`/日志临时文件；回车补全选中项，换行后仍可触发。斜杠命令（`/name args`）走命令端点；未输完参数时回车先补全命令名。
+- **智能体模式**：输入框按服务端实际声明的 primary agent 显示构建/规划/目标/问答；模式按会话保存，并随 `prompt_async` / `/command` 请求发送。
+- **技能与快捷添加**：输入框 `+` 菜单提供文件、会话模式和服务端技能；输入 `$` 会显示技能补全。斜杠命令和技能使用与 Codex 类似的弹窗，不再使用打勾选单。
+- **权限模式**：`+` 旁的权限选择器与模式选择器统一为图标 + 下拉箭头样式；选择“需要时询问”或“完全访问”后会同时保存为新会话的默认值，也可在设置中修改。
 - 图片/文件附件：粘贴图片压缩到 ≤1568px（Retina 像素口径精确），过大图片有提示；文件按引用附加，必须在项目目录内。
 
 **转写与渲染**

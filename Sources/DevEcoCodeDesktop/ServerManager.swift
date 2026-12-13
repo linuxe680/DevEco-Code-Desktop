@@ -39,6 +39,30 @@ struct RestartGate {
     }
 }
 
+/// Pure state machine for a restart that callers need to await. A running
+/// server seen before the restart has torn down is the *old* process and must
+/// not satisfy the wait.
+struct RestartWaitState {
+    private(set) var hasObservedStop = false
+    private(set) var isFinished = false
+
+    mutating func observe(state: ServerRestartState) {
+        guard !isFinished else { return }
+        switch state {
+        case .stopped, .starting:
+            hasObservedStop = true
+        case .running:
+            if hasObservedStop { isFinished = true }
+        case .failed:
+            isFinished = true
+        }
+    }
+}
+
+enum ServerRestartState {
+    case stopped, starting, running, failed
+}
+
 @MainActor
 final class ServerManager: ObservableObject {
     enum State: String {
@@ -585,6 +609,57 @@ final class ServerManager: ObservableObject {
         guard let token = restartGate.begin() else { return }
         Task { @MainActor [weak self] in
             await self?.restartAfterStop(token: token)
+        }
+    }
+
+    /// Provider credentials are read when `deveco` processes start, so a
+    /// sign-in only becomes visible to `/api/model` after a full restart.
+    /// Returns only after the *new* process is healthy (or the restart was
+    /// cancelled/failed), never on the old process's pre-existing `.running`.
+    func restartForProviderRefresh(timeout: TimeInterval = 20) async -> Bool {
+        guard let token = restartGate.begin() else { return false }
+        let restartTask = Task { @MainActor [weak self] in
+            await self?.restartAfterStop(token: token)
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        var wait = RestartWaitState()
+        while Date() < deadline {
+            guard restartGate.owns(token), !Task.isCancelled else {
+                restartTask.cancel()
+                return false
+            }
+            if serverStateMatchesRestart(state, wait: wait, gateOwnsToken: restartGate.owns(token)) {
+                return true
+            }
+            wait.observe(state: restartWaitState(from: state))
+            if wait.isFinished { return false }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        restartTask.cancel()
+        return false
+    }
+
+    private func restartWaitState(from state: State) -> ServerRestartState {
+        switch state {
+        case .stopped: return .stopped
+        case .starting: return .starting
+        case .running: return .running
+        case .failed: return .failed
+        }
+    }
+
+    private func serverStateMatchesRestart(
+        _ state: State,
+        wait: RestartWaitState,
+        gateOwnsToken: Bool
+    ) -> Bool {
+        switch state {
+        case .running:
+            // Once the gate is released, `start()` has run for this restart.
+            // Before that, require an observed teardown so the old process's
+            // pre-existing `.running` cannot pass.
+            return !gateOwnsToken || wait.hasObservedStop
+        case .stopped, .starting, .failed: return false
         }
     }
 

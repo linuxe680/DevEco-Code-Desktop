@@ -41,57 +41,10 @@ extension View {
 
 /// Top-level destinations. Named `AppSection` so it never collides with
 /// SwiftUI's `Section` inside list builders.
-enum AppSection: String, CaseIterable, Identifiable {
-    case sessions, providers
+enum AppSection: String, Identifiable {
+    case sessions
 
     var id: String { rawValue }
-
-    var navigationLabel: String {
-        switch self {
-        case .sessions: return NSLocalizedString("Chats", comment: "")
-        case .providers: return NSLocalizedString("Models & Providers", comment: "")
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .sessions: return "bubble.left.and.bubble.right"
-        case .providers: return "server.rack"
-        }
-    }
-}
-
-/// Two-icon destination switcher. It lives in each pane's own top row instead
-/// of a full-width band, so the window chrome stays seamless like Codex.
-struct SectionSwitcher: View {
-    @Binding var selection: AppSection
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(AppSection.allCases) { item in
-                Button {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        selection = item
-                    }
-                } label: {
-                    Image(systemName: item.icon)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(selection == item ? .primary : .secondary)
-                        .frame(width: 28, height: 24)
-                        .background(
-                            selection == item ? Theme.chipFill : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(item.navigationLabel))
-                .iconTooltip(item.navigationLabel)
-            }
-        }
-        .padding(2)
-        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
 }
 
 /// Small connection light for the sidebar's top row. The full state text
@@ -123,8 +76,9 @@ struct ServerStatusDot: View {
             .fill(color)
             .frame(width: 7, height: 7)
             .padding(.horizontal, 3)
-            .accessibilityLabel(Text(text))
-            .iconTooltip(text)
+            .frame(width: 13, height: 13)
+            .help(text)
+        .accessibilityLabel(Text(text))
     }
 }
 
@@ -316,11 +270,7 @@ struct TranscriptToolbarActions: View {
                         Button {
                             chatFontSize = Double(size)
                         } label: {
-                            if Int(chatFontSize) == size {
-                                Label("\(size) pt", systemImage: "checkmark")
-                            } else {
-                                Text("\(size) pt")
-                            }
+                            Text("\(size) pt")
                         }
                     }
                 }

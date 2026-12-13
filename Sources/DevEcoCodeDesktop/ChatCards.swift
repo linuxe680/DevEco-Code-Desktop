@@ -1260,16 +1260,14 @@ struct CommandPaletteView: View {
             ForEach(Array(commands.enumerated()), id: \.element.id) { index, command in
                 Button { onPick(command) } label: {
                     HStack(spacing: 8) {
-                        Text("/\(command.name)")
+                        Image(systemName: command.isSkill ? "sparkles" : "chevron.left.forwardslash.chevron.right")
+                            .frame(width: 14, alignment: .center)
+                            .foregroundStyle(command.isSkill ? Color.accentColor : .secondary)
+                        Text(command.paletteDisplay)
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        if let source = command.source {
-                            Text(source)
-                                .font(.caption2)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Color.secondary.opacity(0.15))
-                                .clipShape(Capsule())
-                        }
+                        Text(command.name)
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
                         Spacer(minLength: 8)
                         Text(command.description ?? "")
                             .font(.caption)

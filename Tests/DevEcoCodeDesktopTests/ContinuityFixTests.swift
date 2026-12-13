@@ -91,6 +91,11 @@ final class ContinuityFixTests: XCTestCase {
     }
 
     func testSubmitClearsDraftAndAdvancesToken() {
+        let previousHistory = AppSettings.promptHistory
+        let previousSaveHistory = AppSettings.savePromptHistory
+        defer { AppSettings.promptHistory = previousHistory }
+        defer { AppSettings.savePromptHistory = previousSaveHistory }
+        AppSettings.savePromptHistory = true
         let store = SessionStore()
         store.connect(baseURL: URL(string: "http://127.0.0.1:4199")!)
         store.selectedSessionID = "ses_submit"

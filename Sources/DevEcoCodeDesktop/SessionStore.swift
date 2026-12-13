@@ -31,6 +31,7 @@ struct PromptSnapshot {
     let text: String
     let model: String?
     let variant: String?
+    let agent: String?
     let attachments: [PendingAttachment]
 }
 
@@ -40,6 +41,7 @@ struct QueuedPrompt: Identifiable {
 
     var text: String { prompt.text }
     var model: String? { prompt.model }
+    var agent: String? { prompt.agent }
     var attachments: [PendingAttachment] { prompt.attachments }
 
     init(id: UUID = UUID(), prompt: PromptSnapshot) {
@@ -52,6 +54,7 @@ struct QueuedPrompt: Identifiable {
         text: String,
         model: String?,
         variant: String? = nil,
+        agent: String? = nil,
         attachments: [PendingAttachment] = []
     ) {
         self.id = id
@@ -59,6 +62,7 @@ struct QueuedPrompt: Identifiable {
             text: text,
             model: model,
             variant: variant,
+            agent: agent,
             attachments: attachments
         )
     }
@@ -598,6 +602,7 @@ final class SessionStore: ObservableObject {
         guard let id = selectedSessionID else { return }
         attachments.append(attachment)
         attachmentsBySession[id] = attachments
+        invalidateBlankNewSessionState()
     }
 
     struct InlineError: Identifiable, Equatable {
@@ -715,6 +720,13 @@ final class SessionStore: ObservableObject {
     @Published var selectedVariant: String? {
         didSet {
             stashVariantForSelectedSession()
+        }
+    }
+    /// DevEco Code agent/mode for the selected session (build, plan, goal, ask…).
+    /// nil lets the server use its default agent.
+    @Published var selectedAgent: String? {
+        didSet {
+            stashAgentForSelectedSession()
         }
     }
     // Internal (not private) so the Diff/VCS methods can live in
@@ -888,6 +900,11 @@ final class SessionStore: ObservableObject {
     /// 404 and clear the composer, so `send()` refuses until it returns or
     /// the user picks another conversation.
     @Published private var vanishedSelectedSessionID: String?
+
+    /// True only while the selected row is the server-created, completely
+    /// untouched "New session" stub. It is cleared as soon as the user sends,
+    /// types, attaches, queues, renames, or the server assigns a real title.
+    private var selectedSessionIsBlankNewSession = false
     /// True while the selected row exists only as a local placeholder: the
     /// server's latest list did not contain it. The pane must say so instead
     /// of offering the "start a conversation" starter prompts.
@@ -918,6 +935,11 @@ final class SessionStore: ObservableObject {
 
     func pendingDeltaBytesForTesting(partID: String, messageID: String = "msg_test") -> Int {
         pendingDeltaByKey[DeltaKey(messageID: messageID, partID: partID)]?.utf8.count ?? 0
+    }
+
+    func setBlankNewSessionStateForTesting(_ isBlank: Bool, sessionID: String) {
+        selectedSessionID = sessionID
+        selectedSessionIsBlankNewSession = isBlank
     }
 
     func appendForTesting(_ delta: String, partID: String, messageID: String = "msg_test") {
@@ -1050,6 +1072,7 @@ final class SessionStore: ObservableObject {
     /// across restarts (AppSettings.sessionModels/sessionVariants).
     private var modelsBySession: [String: String] = AppSettings.sessionModels
     private var variantsBySession: [String: String] = AppSettings.sessionVariants
+    private var agentsBySession: [String: String] = AppSettings.sessionAgents
     /// The server's configured default model ("providerID/modelID"), mirroring
     /// GET /config's `model`. Used when a session has no explicit pick so new
     /// sessions show (and send) the real model instead of "Server default".
@@ -1153,6 +1176,7 @@ final class SessionStore: ObservableObject {
                 ?? (AppSettings.defaultSessionModel.isEmpty ? nil : AppSettings.defaultSessionModel)
             selectedModel = stored
             selectedVariant = variantsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
+            selectedAgent = agentsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
             draft = draftsBySession[id] ?? ""
         }
         eventStream.onEvent = { [weak self] event in
@@ -1419,6 +1443,7 @@ final class SessionStore: ObservableObject {
         connectionGeneration &+= 1
         clearStaleServerState()
         selectedSessionID = nil
+        invalidateBlankNewSessionState()
         errorMessage = nil
         compactingSessionIDs.removeAll()
         syncIsCompacting()
@@ -1534,11 +1559,14 @@ final class SessionStore: ObservableObject {
             inlineErrorsBySession = inlineErrorsBySession.filter { ids.contains($0.key) }
             // Drop per-session picks for deleted sessions.
             if !modelsBySession.keys.allSatisfy(ids.contains)
-                || !variantsBySession.keys.allSatisfy(ids.contains) {
+                || !variantsBySession.keys.allSatisfy(ids.contains)
+                || !agentsBySession.keys.allSatisfy(ids.contains) {
                 modelsBySession = modelsBySession.filter { ids.contains($0.key) }
                 variantsBySession = variantsBySession.filter { ids.contains($0.key) }
+                agentsBySession = agentsBySession.filter { ids.contains($0.key) }
                 AppSettings.sessionModels = modelsBySession
                 AppSettings.sessionVariants = variantsBySession
+                AppSettings.sessionAgents = agentsBySession
             }
             // A session that never had an explicit local pick follows the
             // model the server remembered for it. Re-apply that after refresh
@@ -1701,6 +1729,9 @@ final class SessionStore: ObservableObject {
     private func draftDidChange(_ text: String) {
         guard let id = selectedSessionID else { return }
         draftsBySession[id] = text
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            selectedSessionIsBlankNewSession = false
+        }
         scheduleDraftPersist()
     }
 
@@ -1733,6 +1764,12 @@ final class SessionStore: ObservableObject {
     }
 
     func createSession() {
+        if canReuseBlankSessionForNewConversation() {
+            draft = ""
+            bumpDraftToken()
+            requestComposerFocus()
+            return
+        }
         guard let api else {
             errorMessage = NSLocalizedString("Not connected yet — wait for the server to start.", comment: "")
             return
@@ -1756,11 +1793,45 @@ final class SessionStore: ObservableObject {
                 }
                 sessions.insert(session, at: 0)
                 select(session.id)
+                selectedSessionIsBlankNewSession = true
+                let defaultAccessMode = AppSettings.defaultAccessMode
+                if defaultAccessMode != .ask {
+                    await setAccessMode(defaultAccessMode)
+                }
+                requestComposerFocus()
             } catch {
                 guard generation == connectionGeneration, api === self.api else { return }
                 errorMessage = UserFacingError.message(error)
             }
         }
+    }
+
+    /// A freshly created, untouched session is just an empty row: reusing it
+    /// avoids stacking blank "New session" entries every time the user opens
+    /// the composer. The server title is the single source of truth: once a
+    /// prompt or rename gives it a real title, or the server drops the row,
+    /// New Session creates a fresh one. A stale local draft alone does not
+    /// make the server-side session meaningful.
+    func canReuseBlankSessionForNewConversation() -> Bool {
+        guard let id = selectedSessionID,
+              !isSelectedSessionVanished,
+              let session = sessions.first(where: { $0.id == id }),
+              Session.displayTitleIsPlaceholder(session.title),
+              draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              messages.isEmpty,
+              todos.isEmpty,
+              attachments.isEmpty,
+              queuedPrompts.isEmpty,
+              pendingPermissions.isEmpty,
+              pendingQuestions.isEmpty,
+              !isSending,
+              !isLoadingMessages,
+              pendingDeltaBytesForTesting(partID: "") == 0 else { return false }
+        return true
+    }
+
+    private func invalidateBlankNewSessionState() {
+        selectedSessionIsBlankNewSession = false
     }
 
     func setWorkPanelTab(_ tab: WorkPanelTab) {
@@ -1771,6 +1842,7 @@ final class SessionStore: ObservableObject {
     func select(_ id: String) {
         guard !isDeleted(id) else { return }
         guard selectedSessionID != id else { return }
+        invalidateBlankNewSessionState()
         if vanishedSelectedSessionID != id { vanishedSelectedSessionID = nil }
         let oldDraft = draft
         if let old = selectedSessionID {
@@ -1784,6 +1856,7 @@ final class SessionStore: ObservableObject {
             attachmentsBySession[old] = attachments
             modelsBySession[old] = selectedModel ?? ""
             variantsBySession[old] = selectedVariant ?? ""
+            agentsBySession[old] = selectedAgent ?? ""
             workPanelTabBySession[old] = workPanelTab
             // 切走前保存当前会话的转写，供再次切回时秒显。
             if !messages.isEmpty { cacheMessages(messages, for: old) }
@@ -1828,6 +1901,7 @@ final class SessionStore: ObservableObject {
             ?? resolvedModel(globalDefault)
         selectedModel = restoredModel
         selectedVariant = restoredVariant
+        selectedAgent = agentsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
         Task { await loadMessages() }
         Task { await loadTodos() }
         if activeSessionIDs.contains(id), !abortingSessionIDs.contains(id) {
@@ -1885,6 +1959,21 @@ final class SessionStore: ObservableObject {
         guard let id = selectedSessionID else { return }
         variantsBySession[id] = selectedVariant ?? ""
         AppSettings.sessionVariants = variantsBySession
+    }
+
+    private func stashAgentForSelectedSession() {
+        guard let id = selectedSessionID else { return }
+        agentsBySession[id] = selectedAgent ?? ""
+        AppSettings.sessionAgents = agentsBySession
+    }
+
+    func setAgent(_ agent: String?, for sessionID: String) {
+        guard sessionID == selectedSessionID else { return }
+        if selectedAgent != agent {
+            selectedAgent = agent
+        } else {
+            stashAgentForSelectedSession()
+        }
     }
 
     private func setModel(_ model: String?, for sessionID: String) {
@@ -2204,12 +2293,47 @@ final class SessionStore: ObservableObject {
     func loadCommands() async {
         guard let api else { return }
         let generation = connectionGeneration
-        do {
-            let fetched: [DevCommand] = try await api.get("command")
-            guard generation == connectionGeneration, api === self.api else { return }
-            commands = fetched.sorted { $0.name < $1.name }
-        } catch {
-            // Commands are optional decoration; ignore fetch failures quietly.
+        async let commandFetch: [DevCommand] = api.get("command")
+        let fetched = await (try? commandFetch) ?? []
+        guard generation == connectionGeneration, api === self.api else { return }
+        let skills = await toolingSkillsSnapshot()
+        guard generation == connectionGeneration, api === self.api else { return }
+        let commandNames = Set(fetched.map(\.name))
+        let skillCommands = skills
+            .filter { !commandNames.contains($0.name) }
+            .map { DevCommand(name: $0.name, description: $0.description, source: "skill") }
+        commands = (fetched + skillCommands).sorted { $0.name < $1.name }
+    }
+
+    func refreshCommandsWithToolingSkills(_ skills: [SkillInfo]) {
+        guard !skills.isEmpty else { return }
+        let commandNames = Set(commands.map(\.name))
+        let additions = skills
+            .filter { !commandNames.contains($0.name) }
+            .map { DevCommand(name: $0.name, description: $0.description, source: "skill") }
+        guard !additions.isEmpty else { return }
+        commands = (commands + additions).sorted { $0.name < $1.name }
+    }
+
+    func insertSkillFromSettings(_ name: String) {
+        guard let command = commands.first(where: { $0.isSkill && $0.name == name }) else { return }
+        let insertion = command.mentionText
+        AppSettings.rememberRecentSkill(command.name)
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let oldDraft = draft
+        if trimmed.isEmpty {
+            draft = insertion
+        } else {
+            draft = oldDraft + (oldDraft.hasSuffix(" ") ? "" : " ") + insertion
+        }
+        if draft != oldDraft { bumpDraftToken() }
+    }
+
+    private func toolingSkillsSnapshot() async -> [SkillInfo] {
+        await withCheckedContinuation { continuation in
+            Task { @MainActor in
+                continuation.resume(returning: AppDelegate.sharedTooling?.skills ?? [])
+            }
         }
     }
 
@@ -2420,9 +2544,11 @@ final class SessionStore: ObservableObject {
         guard let submission = state.submit(
             model: selectedModel,
             variant: selectedVariant,
+            agent: selectedAgent,
             isBusy: isSending
         ) else { return false }
         applyComposerState(state, for: sessionID)
+        invalidateBlankNewSessionState()
         let prompt = submission.snapshot
         recordHistory(prompt.text)
 
@@ -2462,10 +2588,11 @@ final class SessionStore: ObservableObject {
         // The draft being displaced into the queue keeps the model/variant the
         // composer is currently on. Passing the edited prompt's model here made
         // it inherit a pick the user had already changed away from.
-        state.editQueued(prompt, model: selectedModel, variant: selectedVariant)
+        state.editQueued(prompt, model: selectedModel, variant: selectedVariant, agent: selectedAgent)
         applyComposerState(state, for: id)
         setModel(restoredModel, for: id)
         setVariant(restoredVariant, for: id)
+        setAgent(prompt.agent, for: id)
     }
 
     /// Aborts the current generation (keeping the rest of the queue) and
@@ -2560,6 +2687,11 @@ final class SessionStore: ObservableObject {
         attachments = state.attachments
         attachmentsBySession[sessionID] = state.attachments
         setQueue(state.queue, for: sessionID)
+        if !state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !state.attachments.isEmpty
+            || !state.queue.isEmpty {
+            invalidateBlankNewSessionState()
+        }
         if draft != oldDraft { bumpDraftToken() }
     }
 
@@ -2572,6 +2704,7 @@ final class SessionStore: ObservableObject {
         arguments: String?,
         model: String?,
         variant: String?,
+        agent: String? = nil,
         attachments: [PendingAttachment]
     ) -> Data? {
         var body: [String: Any] = [
@@ -2583,6 +2716,9 @@ final class SessionStore: ObservableObject {
         }
         if let variant {
             body["variant"] = variant
+        }
+        if let agent, !agent.isEmpty {
+            body["agent"] = agent
         }
         if !attachments.isEmpty {
             body["parts"] = fileParts(attachments)
@@ -2598,6 +2734,9 @@ final class SessionStore: ObservableObject {
         }
         if let variant = prompt.variant {
             body["variant"] = variant
+        }
+        if let agent = prompt.agent, !agent.isEmpty {
+            body["agent"] = agent
         }
         return try? JSONSerialization.data(withJSONObject: body)
     }
@@ -2672,6 +2811,7 @@ final class SessionStore: ObservableObject {
                 text: prompt.text,
                 model: model,
                 variant: prompt.variant,
+                agent: prompt.agent,
                 attachments: prompt.attachments
             )
             if id == selectedSessionID {
@@ -2721,6 +2861,7 @@ final class SessionStore: ObservableObject {
                         arguments: slash.arguments,
                         model: prompt.model,
                         variant: prompt.variant,
+                        agent: prompt.agent,
                         attachments: prompt.attachments
                     )
                     let _: EmptyResponse = try await sendAPI.post("session/\(id)/command", body: data)
@@ -2875,6 +3016,7 @@ final class SessionStore: ObservableObject {
     func setClientTitle(_ title: String, for sessionID: String) {
         clientAutoTitlesBySession[sessionID] = title
         manuallyRenamedSessionIDs.remove(sessionID)
+        if sessionID == selectedSessionID { invalidateBlankNewSessionState() }
         AppSettings.clientAutoTitles = clientAutoTitlesBySession
         AppSettings.manuallyRenamedSessionIDs = Array(manuallyRenamedSessionIDs)
     }
@@ -2883,6 +3025,7 @@ final class SessionStore: ObservableObject {
     func markManuallyRenamed(_ sessionID: String) {
         manuallyRenamedSessionIDs.insert(sessionID)
         clientAutoTitlesBySession.removeValue(forKey: sessionID)
+        if sessionID == selectedSessionID { invalidateBlankNewSessionState() }
         AppSettings.manuallyRenamedSessionIDs = Array(manuallyRenamedSessionIDs)
         AppSettings.clientAutoTitles = clientAutoTitlesBySession
     }
@@ -3115,7 +3258,12 @@ final class SessionStore: ObservableObject {
     func setAccessMode(_ mode: SessionAccessMode) async {
         guard let api, let id = selectedSessionID else { return }
         let generation = connectionGeneration
-        guard mode != accessMode else { return }
+        guard mode != accessMode else {
+            // Re-selecting the current mode still records it as the default
+            // for sessions created later.
+            AppSettings.defaultAccessMode = mode
+            return
+        }
         struct Body: Encodable { let permission: [PermissionRule] }
         do {
             let updated: Session = try await api.patch(
@@ -3127,6 +3275,7 @@ final class SessionStore: ObservableObject {
                   id == selectedSessionID,
                   !isDeleted(id) else { return }
             upsert(updated)
+            AppSettings.defaultAccessMode = mode
         } catch {
             guard generation == connectionGeneration,
                   api === self.api,
@@ -3255,6 +3404,7 @@ final class SessionStore: ObservableObject {
         // `performSend`/retry continuation may run as soon as this method
         // yields, and it must see the session as gone.
         deletedSessionIDs.insert(id)
+        if selectedSessionID == id { invalidateBlankNewSessionState() }
         if vanishedSelectedSessionID == id { vanishedSelectedSessionID = nil }
         sessions.removeAll { $0.id == id }
         workPanelOpenBySession.removeValue(forKey: id)
@@ -3291,10 +3441,13 @@ final class SessionStore: ObservableObject {
         }
         modelsBySession.removeValue(forKey: id)
         variantsBySession.removeValue(forKey: id)
+        agentsBySession.removeValue(forKey: id)
         AppSettings.sessionModels = modelsBySession
         AppSettings.sessionVariants = variantsBySession
+        AppSettings.sessionAgents = agentsBySession
         if selectedSessionID == id {
             selectedSessionID = nil
+            selectedAgent = nil
             messages = []
             isLoadingMessages = false
             todos = []
@@ -4229,6 +4382,10 @@ final class SessionStore: ObservableObject {
         } else {
             sessions.insert(session, at: 0)
         }
+        if session.id == selectedSessionID,
+           !isPlaceholderTitle(session.title) {
+            invalidateBlankNewSessionState()
+        }
     }
 
     private func upsert(_ info: MessageInfo, in sessionID: String) {
@@ -4457,6 +4614,7 @@ final class SessionStore: ObservableObject {
                 .joined(separator: "\n"),
             model: selectedModel,
             variant: selectedVariant,
+            agent: selectedAgent,
             attachments: user.parts.compactMap { part in
                 guard part.type == "file", let url = part.url else { return nil }
                 return PendingAttachment(

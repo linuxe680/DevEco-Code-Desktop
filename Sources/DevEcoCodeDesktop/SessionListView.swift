@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 
 struct SessionListView: View {
     @EnvironmentObject var store: SessionStore
-    @Binding var section: AppSection
 
     @State private var query = ""
     @State private var renamingSession: Session?
@@ -55,7 +54,6 @@ struct SessionListView: View {
             // The sidebar owns the window's top-left corner: its row clears
             // the traffic lights and keeps the seamless Codex chrome.
             HStack(spacing: 8) {
-                SectionSwitcher(selection: $section)
                 Spacer(minLength: 4)
                 ServerStatusDot()
             }
@@ -72,11 +70,7 @@ struct SessionListView: View {
                         Button {
                             sessionSortRaw = order.rawValue
                         } label: {
-                            if sessionSort == order {
-                                Label(order.label, systemImage: "checkmark")
-                            } else {
-                                Text(order.label)
-                            }
+                            Text(order.label)
                         }
                     }
                 } label: {

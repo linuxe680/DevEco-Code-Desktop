@@ -1,0 +1,97 @@
+import XCTest
+@testable import DevEcoCodeDesktop
+
+final class ProviderAuthTests: XCTestCase {
+    func testCredentialFileIsDetectedAtConfiguredXDGDataHome() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("deveco-auth-test-\(UUID().uuidString)", isDirectory: true)
+        let devecoDir = root.appendingPathComponent("deveco", isDirectory: true)
+        try FileManager.default.createDirectory(at: devecoDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("[{\"id\":\"deveco\"}]".utf8).write(to: devecoDir.appendingPathComponent("auth.json"))
+
+        let previous = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
+        setenv("XDG_DATA_HOME", root.path, 1)
+        defer {
+            if let previous {
+                setenv("XDG_DATA_HOME", previous, 1)
+            } else {
+                unsetenv("XDG_DATA_HOME")
+            }
+        }
+
+        XCTAssertTrue(ProviderAuthService.hasDevecoCredential())
+    }
+
+    func testEmptyCredentialFileIsNotTreatedAsSignedIn() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("deveco-auth-test-\(UUID().uuidString)", isDirectory: true)
+        let devecoDir = root.appendingPathComponent("deveco", isDirectory: true)
+        try FileManager.default.createDirectory(at: devecoDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("[]".utf8).write(to: devecoDir.appendingPathComponent("auth.json"))
+
+        let previous = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
+        setenv("XDG_DATA_HOME", root.path, 1)
+        defer {
+            if let previous {
+                setenv("XDG_DATA_HOME", previous, 1)
+            } else {
+                unsetenv("XDG_DATA_HOME")
+            }
+        }
+
+        XCTAssertFalse(ProviderAuthService.hasDevecoCredential())
+    }
+
+    func testCatalogProviderBuildsModelChoices() {
+        let provider = CatalogProvider(
+            id: "deveco",
+            name: "DevEco Code",
+            source: "config",
+            env: [],
+            models: [
+                "DeepSeek-V4.1-Flash-1017": .object([
+                    "name": .string("DeepSeek-V4.1-Flash-1017"),
+                    "limit": .object(["context": .number(1_048_576)]),
+                    "variants": .object(["high": .object([:])]),
+                ])
+            ]
+        )
+
+        XCTAssertEqual(provider.modelChoices(), [
+            ModelChoice(
+                id: "deveco/DeepSeek-V4.1-Flash-1017",
+                provider: "deveco",
+                name: "DeepSeek-V4.1-Flash-1017",
+                contextWindow: 1_048_576,
+                reasoning: true
+            )
+        ])
+    }
+
+    func testCatalogHuaweiModelsAreHiddenUntilSignedIn() {
+        let provider = CatalogProvider(
+            id: "deveco",
+            name: "DevEco Code",
+            source: "config",
+            env: [],
+            models: [
+                "DeepSeek-V4.1-Flash-1017": .object([
+                    "name": .string("DeepSeek-V4.1-Flash-1017"),
+                    "limit": .object(["context": .number(1_048_576)]),
+                    "variants": .object(["high": .object([:])]),
+                ])
+            ]
+        )
+
+        XCTAssertTrue(ProviderStore.devecoCatalogModelChoices(
+            catalog: [provider],
+            hasCredential: false
+        ).isEmpty)
+        XCTAssertEqual(
+            ProviderStore.devecoCatalogModelChoices(catalog: [provider], hasCredential: true).count,
+            1
+        )
+    }
+}

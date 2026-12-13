@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `attach(store:)` to the instance it will actually register. A shared
     /// reference set from `init()` is read at the point of use instead.
     private static var sharedStore: SessionStore?
+    static var sharedTooling: ToolingStore?
     private var store: SessionStore? { Self.sharedStore }
     private var menuBarIcon: MenuBarIcon?
     /// Retained so the system memory-pressure source stays registered for the
@@ -18,9 +19,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sharedStore = store
     }
 
+    static func registerTooling(_ tooling: ToolingStore) {
+        sharedTooling = tooling
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The delegate instance SwiftUI registers is guaranteed to exist here.
         UNUserNotificationCenter.current().delegate = self
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
         if let store {
             menuBarIcon = MenuBarIcon(server: server, store: store)
         }
@@ -220,6 +227,7 @@ struct DevEcoCodeDesktopApp: App {
         _store = StateObject(wrappedValue: store)
         _providers = StateObject(wrappedValue: providers)
         AppDelegate.registerStore(store)
+        AppDelegate.registerTooling(tooling)
         // The toggle requests authorization when enabled; repeat once at
         // launch for users who enabled it before granting permission.
         if AppSettings.notifyOnComplete {

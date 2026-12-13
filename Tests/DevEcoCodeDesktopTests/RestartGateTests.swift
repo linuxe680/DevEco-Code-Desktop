@@ -59,4 +59,26 @@ final class RestartGateTests: XCTestCase {
         XCTAssertTrue(gate.inFlight)
     }
 
+    func testRestartWaitIgnoresOldRunningState() {
+        var wait = RestartWaitState()
+        wait.observe(state: .running)
+        XCTAssertFalse(wait.isFinished, "an old running process is not the restarted one")
+    }
+
+    func testRestartWaitCompletesOnNewRunningState() {
+        var wait = RestartWaitState()
+        wait.observe(state: .running)
+        wait.observe(state: .stopped)
+        wait.observe(state: .starting)
+        wait.observe(state: .running)
+        XCTAssertTrue(wait.isFinished)
+    }
+
+    func testRestartWaitCompletesOnFailedState() {
+        var wait = RestartWaitState()
+        wait.observe(state: .stopped)
+        wait.observe(state: .failed)
+        XCTAssertTrue(wait.isFinished)
+    }
+
 }

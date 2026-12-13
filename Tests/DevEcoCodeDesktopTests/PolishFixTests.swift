@@ -99,6 +99,26 @@ final class PolishFixTests: XCTestCase {
         XCTAssertNotEqual(store.draftToken, initial)
     }
 
+    func testBlankNewSessionIsReusableWithoutServer() {
+        let store = SessionStore()
+        store.sessions = [makeSession(id: "ses_blank", title: "新建会话")]
+        store.setBlankNewSessionStateForTesting(true, sessionID: "ses_blank")
+
+        XCTAssertTrue(store.canReuseBlankSessionForNewConversation())
+        store.createSession()
+        XCTAssertEqual(store.selectedSessionID, "ses_blank")
+        XCTAssertEqual(store.sessions.count, 1)
+    }
+
+    func testBlankNewSessionStopsBeingReusableAfterTyping() {
+        let store = SessionStore()
+        store.sessions = [makeSession(id: "ses_blank", title: "New session")]
+        store.setBlankNewSessionStateForTesting(true, sessionID: "ses_blank")
+        store.draft = "hello"
+
+        XCTAssertFalse(store.canReuseBlankSessionForNewConversation())
+    }
+
     func testComposerPlaceholderDoesNotBecomeDraft() {
         let store = SessionStore()
         let placeholder = NSLocalizedString("Write a message…", comment: "")

@@ -418,5 +418,35 @@ struct CommandAction: Identifiable {
                 ContentView.openSettings()
             }
         ),
+        CommandAction(
+            title: NSLocalizedString("Agents & Tools Settings", comment: ""),
+            subtitle: NSLocalizedString("Inspect skills, agents, MCP servers, and capabilities", comment: ""),
+            localizationKey: "Agents & Tools Settings",
+            subtitleLocalizationKey: "Inspect skills, agents, MCP servers, and capabilities",
+            symbol: "wrench.and.screwdriver",
+            shortcut: "",
+            keywords: ["mcp", "skill", "agent", "tools", "settings"],
+            run: { _, _ in ContentView.openSettings(pane: .tools) }
+        ),
+        CommandAction(
+            title: NSLocalizedString("Permissions Settings", comment: ""),
+            subtitle: NSLocalizedString("Review saved allow and deny rules", comment: ""),
+            localizationKey: "Permissions Settings",
+            subtitleLocalizationKey: "Review saved allow and deny rules",
+            symbol: "lock.shield",
+            shortcut: "",
+            keywords: ["permission", "approval", "allow", "deny", "settings"],
+            run: { _, _ in ContentView.openSettings(pane: .permissions) }
+        ),
+        CommandAction(
+            title: NSLocalizedString("Models & Providers Settings", comment: ""),
+            subtitle: NSLocalizedString("Configure models, providers, and Huawei sign-in", comment: ""),
+            localizationKey: "Models & Providers Settings",
+            subtitleLocalizationKey: "Configure models, providers, and Huawei sign-in",
+            symbol: "sparkles.rectangle.stack",
+            shortcut: "",
+            keywords: ["model", "provider", "huawei", "sign in", "settings"],
+            run: { _, _ in ContentView.openModelsSettings() }
+        ),
     ]
 }

@@ -71,7 +71,7 @@ final class AuditRound13Tests: XCTestCase {
         store.seedAutoRetryForTesting(id)
         store.setRetryBadgeForTesting(id)
         store.setLastSentPromptForTesting(
-            PromptSnapshot(text: "hi", model: nil, variant: nil, attachments: []),
+            PromptSnapshot(text: "hi", model: nil, variant: nil, agent: nil, attachments: []),
             for: id
         )
         store.markAbortRequestPendingForTesting(id)

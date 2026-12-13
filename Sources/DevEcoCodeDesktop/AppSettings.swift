@@ -95,6 +95,7 @@ enum AppSettings {
         static let autoScroll = "autoScroll"
         static let expandThinking = "expandThinking"
         static let defaultSessionModel = "defaultSessionModel"
+        static let defaultAccessMode = "defaultAccessMode"
         static let notifyOnComplete = "notifyOnComplete"
         static let playSoundOnComplete = "playSoundOnComplete"
         static let notifyOnlyWhenBackground = "notifyOnlyWhenBackground"
@@ -102,6 +103,7 @@ enum AppSettings {
         static let promptHistory = "promptHistory"
         static let sessionModels = "sessionModels"
         static let sessionVariants = "sessionVariants"
+        static let sessionAgents = "sessionAgents"
         static let sessionDrafts = "sessionDrafts"
         static let sessionSort = "sessionSortOrder"
         static let sidebarHidden = "sidebarHidden"
@@ -110,6 +112,7 @@ enum AppSettings {
         static let clientAutoTitles = "clientAutoTitles"
         static let manuallyRenamedSessionIDs = "manuallyRenamedSessionIDs"
         static let recentModels = "recentModelChoices"
+        static let recentSkills = "recentSkills"
         static let appLanguage = "appLanguage"
         static let appAppearance = "appAppearance"
         static let appIconStyle = "appIconStyle"
@@ -128,6 +131,7 @@ enum AppSettings {
             Keys.autoScroll: true,
             Keys.expandThinking: false,
             Keys.defaultSessionModel: "",
+            Keys.defaultAccessMode: SessionAccessMode.ask.rawValue,
             Keys.devecoPath: "",
             Keys.notifyOnComplete: false,
             Keys.playSoundOnComplete: false,
@@ -205,6 +209,17 @@ enum AppSettings {
     static var defaultSessionModel: String {
         get { UserDefaults.standard.string(forKey: Keys.defaultSessionModel) ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: Keys.defaultSessionModel) }
+    }
+
+    /// Approval mode applied to new sessions. Existing sessions keep the
+    /// permission rules the server already stores for them.
+    static var defaultAccessMode: SessionAccessMode {
+        get {
+            SessionAccessMode(
+                rawValue: UserDefaults.standard.string(forKey: Keys.defaultAccessMode) ?? ""
+            ) ?? .ask
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: Keys.defaultAccessMode) }
     }
 
     static var notifyOnComplete: Bool {
@@ -316,6 +331,13 @@ enum AppSettings {
         set { UserDefaults.standard.set(newValue, forKey: Keys.sessionVariants) }
     }
 
+    /// Per-session DevEco Code agent/mode choice, keyed by session id.
+    /// Empty string means "Server default".
+    static var sessionAgents: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: Keys.sessionAgents) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: Keys.sessionAgents) }
+    }
+
     /// Client-side pinned session ids (no server field), in pin order.
     static var pinnedSessionIDs: [String] {
         get { UserDefaults.standard.stringArray(forKey: Keys.pinnedSessionIDs) ?? [] }
@@ -378,6 +400,21 @@ enum AppSettings {
         recents.insert(id, at: 0)
         recents = Array(recents.prefix(6))
         recentModels = recents
+        return recents
+    }
+
+    /// Skill names most recently inserted into a draft, newest first.
+    static var recentSkills: [String] {
+        get { UserDefaults.standard.stringArray(forKey: Keys.recentSkills) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: Keys.recentSkills) }
+    }
+
+    @discardableResult
+    static func rememberRecentSkill(_ name: String) -> [String] {
+        var recents = recentSkills.filter { $0 != name }
+        recents.insert(name, at: 0)
+        recents = Array(recents.prefix(8))
+        recentSkills = recents
         return recents
     }
 }

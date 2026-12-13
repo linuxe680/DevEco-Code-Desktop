@@ -191,7 +191,7 @@ final class AuditRound11Tests: XCTestCase {
         store.select("s1")
         store.forgetVanishedSessionForTesting("s1")
 
-        let prompt = PromptSnapshot(text: "hello", model: nil, variant: nil, attachments: [])
+        let prompt = PromptSnapshot(text: "hello", model: nil, variant: nil, agent: nil, attachments: [])
         XCTAssertFalse(store.performSendForTesting(prompt, sessionID: "s1"))
     }
 
@@ -202,7 +202,7 @@ final class AuditRound11Tests: XCTestCase {
         store.select("s1")
         store.forgetVanishedSessionForTesting("s1")
         store.setLastSentPromptForTesting(
-            PromptSnapshot(text: "hello", model: nil, variant: nil, attachments: []),
+            PromptSnapshot(text: "hello", model: nil, variant: nil, agent: nil, attachments: []),
             for: "s1"
         )
 
@@ -223,7 +223,7 @@ final class AuditRound11Tests: XCTestCase {
         store.sessions = [session("s1")]
         store.select("s1")
         store.setLastSentPromptForTesting(
-            PromptSnapshot(text: "hello", model: nil, variant: nil, attachments: []),
+            PromptSnapshot(text: "hello", model: nil, variant: nil, agent: nil, attachments: []),
             for: "s1"
         )
         store.seedAutoRetryForTesting("s1")

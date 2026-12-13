@@ -22,6 +22,7 @@ struct ComposerState {
     mutating func submit(
         model: String?,
         variant: String?,
+        agent: String?,
         isBusy: Bool
     ) -> Submission? {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -32,6 +33,7 @@ struct ComposerState {
             text: text,
             model: model,
             variant: variant,
+            agent: agent,
             attachments: attachments
         )
         draft = ""
@@ -86,7 +88,8 @@ struct ComposerState {
     mutating func editQueued(
         _ prompt: SessionStore.QueuedPrompt,
         model: String?,
-        variant: String?
+        variant: String?,
+        agent: String?
     ) {
         removeQueued(id: prompt.id)
 
@@ -98,6 +101,7 @@ struct ComposerState {
                 text: currentText,
                 model: model,
                 variant: variant,
+                agent: agent,
                 attachments: attachments
             )
             enqueue(SessionStore.QueuedPrompt(prompt: current), atFront: true)

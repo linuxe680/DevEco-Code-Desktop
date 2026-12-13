@@ -181,6 +181,17 @@ struct Session: Identifiable, Codable {
         return NSLocalizedString("Untitled session", comment: "")
     }
 
+    static func displayTitleIsPlaceholder(_ title: String?) -> Bool {
+        let normalized = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized.isEmpty { return true }
+        return normalized == "new session"
+            || normalized == "untitled session"
+            || normalized == "新建会话"
+            || normalized == "未命名会话"
+            || normalized == NSLocalizedString("New session", comment: "").lowercased()
+            || normalized == NSLocalizedString("Untitled session", comment: "").lowercased()
+    }
+
     var updatedAt: Date? {
         guard let updated = time?.updated else { return nil }
         return serverDate(milliseconds: updated)
@@ -313,8 +324,37 @@ struct DevCommand: Codable, Identifiable {
     let description: String?
     let source: String?
     let template: String?
+    let hints: [String]?
+
+    init(
+        name: String,
+        description: String?,
+        source: String?,
+        template: String? = nil,
+        hints: [String]? = nil
+    ) {
+        self.name = name
+        self.description = description
+        self.source = source
+        self.template = template
+        self.hints = hints
+    }
 
     var id: String { name }
+
+    var isSkill: Bool { source == "skill" }
+
+    var paletteDisplay: String {
+        source == "skill" ? "$" + name : "/" + name
+    }
+
+    var mentionText: String {
+        if source == "skill" {
+            let arguments = hints?.contains("$ARGUMENTS") == true ? "" : " "
+            return "$" + name + arguments
+        }
+        return "/" + name + " "
+    }
 }
 
 struct CatalogProvider: Decodable, Identifiable {
@@ -326,6 +366,22 @@ struct CatalogProvider: Decodable, Identifiable {
 
     var displayName: String { name ?? id }
     var modelCount: Int { models?.count ?? 0 }
+
+    func modelChoices() -> [ModelChoice] {
+        guard let models else { return [] }
+        return models.map { modelID, raw in
+            let object = raw.objectValue ?? [:]
+            let limit = object["limit"]?.objectValue ?? [:]
+            return ModelChoice(
+                id: "\(id)/\(modelID)",
+                provider: id,
+                name: object["name"]?.stringValue ?? modelID,
+                contextWindow: limit["context"]?.intValue ?? 0,
+                reasoning: !(object["variants"]?.objectValue ?? [:]).isEmpty
+                    || (object["reasoning"]?.boolValue ?? false)
+            )
+        }
+    }
 }
 
 struct CatalogResponse: Decodable {

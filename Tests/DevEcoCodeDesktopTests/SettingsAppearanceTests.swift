@@ -53,4 +53,24 @@ final class SettingsAppearanceTests: XCTestCase {
             )
         }
     }
+
+    func testSettingsPaneRequestIsConsumedOnce() {
+        let key = SettingsNavigation.requestedPaneKey
+        let previous = UserDefaults.standard.string(forKey: key)
+        defer {
+            if let previous {
+                UserDefaults.standard.set(previous, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+
+        UserDefaults.standard.removeObject(forKey: key)
+        XCTAssertNil(SettingsNavigation.consumeRequestedPane())
+
+        SettingsNavigation.requestPane(.models)
+        XCTAssertEqual(SettingsNavigation.consumeRequestedPane(), .models)
+        XCTAssertNil(SettingsNavigation.consumeRequestedPane())
+        XCTAssertNil(UserDefaults.standard.string(forKey: key))
+    }
 }

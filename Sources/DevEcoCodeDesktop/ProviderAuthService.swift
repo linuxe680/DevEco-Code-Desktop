@@ -1,0 +1,361 @@
+import Foundation
+import AppKit
+
+enum ProviderAuthError: LocalizedError {
+    case cliUnavailable
+    case commandFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .cliUnavailable:
+            return NSLocalizedString(
+                "deveco CLI was not found. Configure its path in Settings first.",
+                comment: ""
+            )
+        case .commandFailed(let message):
+            return message
+        }
+    }
+}
+
+enum ProviderAuthService {
+    private static let listTimeout: TimeInterval = 15
+    private static let loginTimeout: TimeInterval = 10 * 60
+
+    nonisolated static func login(provider: String) async throws {
+        guard ServerManager.resolveDevecoExecutable() != nil else {
+            throw ProviderAuthError.cliUnavailable
+        }
+        let dataDirectory = ServerManager.dataDirectory
+        try? FileManager.default.createDirectory(
+            at: dataDirectory,
+            withIntermediateDirectories: true
+        )
+        let output = try await runAsync(
+            arguments: ["providers", "login", "-p", provider],
+            timeout: loginTimeout,
+            environmentOverrides: ["XDG_DATA_HOME": dataDirectory.path],
+            onAuthorizationURL: { url in
+                _ = await MainActor.run {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        )
+        guard output.status == 0 else {
+            throw ProviderAuthError.commandFailed(commandMessage(output))
+        }
+    }
+
+    nonisolated static func logout(provider: String) async throws {
+        let files = credentialFileURLs().filter { credentialFileHasCredential($0) }
+        guard !files.isEmpty else { return }
+        for file in files {
+            // `deveco providers logout` honours XDG_DATA_HOME, so sign out of
+            // every store the app may have read credentials from.
+            let dataHome = file
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            let output = try run(
+                arguments: ["providers", "logout", provider],
+                timeout: listTimeout,
+                environmentOverrides: ["XDG_DATA_HOME": dataHome.path]
+            )
+            if output.status != 0 {
+                throw ProviderAuthError.commandFailed(commandMessage(output))
+            }
+        }
+    }
+
+    nonisolated static func hasDevecoCredential() -> Bool {
+        if let override = ProcessInfo.processInfo.environment["XDG_DATA_HOME"], !override.isEmpty {
+            let url = URL(fileURLWithPath: override)
+                .appendingPathComponent("deveco", isDirectory: true)
+                .appendingPathComponent("auth.json")
+            return credentialFileHasCredential(url)
+        }
+        guard let server = serverCredentialFileURL(),
+              let legacy = legacyCredentialFileURL() else { return false }
+        // The server data directory is authoritative once it has credentials;
+        // a stale legacy file must not override an explicit sign-out there.
+        if credentialFileHasCredential(server) { return true }
+        if FileManager.default.fileExists(atPath: server.path) { return false }
+        return credentialFileHasCredential(legacy)
+    }
+
+    /// Older CLI sessions wrote to `~/.local/share/deveco`; the managed server
+    /// reads `XDG_DATA_HOME`, so a pre-existing sign-in could look valid in the
+    /// UI while `/api/model` stayed empty. Copy it once, never overwrite a
+    /// newer credential already owned by the app data directory.
+    nonisolated static func ensureCredentialAvailableToServer() {
+        guard let defaultSource = legacyCredentialFileURL(),
+              let xdgSource = xdgCredentialFileURL(),
+              let target = serverCredentialFileURL(),
+              !credentialFileHasCredential(target) else { return }
+        let source: URL
+        if credentialFileHasCredential(defaultSource) {
+            source = defaultSource
+        } else if credentialFileHasCredential(xdgSource) {
+            source = xdgSource
+        } else {
+            return
+        }
+        try? FileManager.default.createDirectory(
+            at: target.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try? FileManager.default.copyItem(at: source, to: target)
+    }
+
+    private nonisolated static func credentialFileHasCredential(_ url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) else { return false }
+        if let array = object as? [Any] {
+            return !array.isEmpty
+        }
+        if let dictionary = object as? [String: Any] {
+            return !dictionary.isEmpty
+        }
+        return false
+    }
+
+    private struct CommandOutput {
+        let status: Int32
+        let text: String
+    }
+
+    private nonisolated static func run(
+        arguments: [String],
+        timeout: TimeInterval,
+        environmentOverrides: [String: String] = [:]
+    ) throws -> CommandOutput {
+        guard let executable = ServerManager.resolveDevecoExecutable() else {
+            throw ProviderAuthError.cliUnavailable
+        }
+        return try runSync(
+            executable: executable,
+            arguments: arguments,
+            timeout: timeout,
+            environmentOverrides: environmentOverrides
+        )
+    }
+
+    private nonisolated static func runSync(
+        executable: URL,
+        arguments: [String],
+        timeout: TimeInterval,
+        environmentOverrides: [String: String]
+    ) throws -> CommandOutput {
+        let task = Process()
+        task.executableURL = executable
+        task.arguments = arguments
+        var environment = ServerManager.cliEnvironment(executable: executable)
+        environment.merge(environmentOverrides) { _, new in new }
+        task.environment = environment
+
+        let output = Pipe()
+        task.standardOutput = output
+        task.standardError = output
+        task.standardInput = FileHandle.nullDevice
+
+        do {
+            try task.run()
+        } catch {
+            throw ProviderAuthError.commandFailed(error.localizedDescription)
+        }
+
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        return CommandOutput(
+            status: task.terminationStatus,
+            text: String(data: data, encoding: .utf8) ?? ""
+        )
+    }
+
+    private nonisolated static func runAsync(
+        arguments: [String],
+        timeout: TimeInterval,
+        environmentOverrides: [String: String] = [:],
+        onAuthorizationURL: (@Sendable (URL) async -> Void)? = nil
+    ) async throws -> CommandOutput {
+        guard let executable = ServerManager.resolveDevecoExecutable() else {
+            throw ProviderAuthError.cliUnavailable
+        }
+        let task = Process()
+        task.executableURL = executable
+        task.arguments = arguments
+        var environment = ServerManager.cliEnvironment(executable: executable)
+        environment.merge(environmentOverrides) { _, new in new }
+        task.environment = environment
+        task.standardInput = FileHandle.nullDevice
+
+        let output = Pipe()
+        let outputHandle = output.fileHandleForReading
+        let outputBox = OutputBox()
+        outputHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            let discoveredURL = outputBox.append(chunk)
+            if let discoveredURL {
+                Task.detached(priority: .utility) {
+                    await onAuthorizationURL?(discoveredURL)
+                }
+            }
+        }
+        task.standardOutput = output
+        task.standardError = output
+
+        do {
+            try task.run()
+        } catch {
+            outputHandle.readabilityHandler = nil
+            throw ProviderAuthError.commandFailed(error.localizedDescription)
+        }
+
+        let termination = AsyncProcessTermination(timeout: timeout)
+        task.terminationHandler = { process in
+            termination.finish(status: process.terminationStatus)
+        }
+        let status = await termination.wait()
+        if status == nil {
+            task.terminate()
+            outputHandle.readabilityHandler = nil
+            throw ProviderAuthError.commandFailed(NSLocalizedString(
+                "Timed out waiting for deveco sign-in.",
+                comment: ""
+            ))
+        }
+        outputHandle.readabilityHandler = nil
+        let text = outputBox.text
+        return CommandOutput(status: status ?? -1, text: text)
+    }
+
+    private final class OutputBox: @unchecked Sendable {
+        private let lock = DispatchSemaphore(value: 1)
+        private var data = Data()
+        private var openedURL: URL?
+
+        func append(_ chunk: Data) -> URL? {
+            lock.wait()
+            defer { lock.signal() }
+            data.append(chunk)
+            let text = String(data: data, encoding: .utf8) ?? ""
+            let discovered = ProviderAuthService.authorizationURL(from: text)
+            guard discovered != openedURL else { return nil }
+            openedURL = discovered
+            return discovered
+        }
+
+        var text: String {
+            lock.wait()
+            defer { lock.signal() }
+            return String(data: data, encoding: .utf8) ?? ""
+        }
+    }
+
+    private final class AsyncProcessTermination: @unchecked Sendable {
+        private let lock = DispatchSemaphore(value: 1)
+        private var continuation: CheckedContinuation<Int32?, Never>?
+        private var status: Int32?
+
+        init(timeout: TimeInterval) {
+            Task.detached(priority: .utility) { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                self?.finish(status: nil)
+            }
+        }
+
+        func finish(status: Int32?) {
+            lock.wait()
+            guard self.status == nil else {
+                lock.signal()
+                return
+            }
+            self.status = status
+            let continuation = self.continuation
+            self.continuation = nil
+            lock.signal()
+            continuation?.resume(returning: status)
+        }
+
+        func wait() async -> Int32? {
+            await withCheckedContinuation { continuation in
+                lock.wait()
+                if let status {
+                    lock.signal()
+                    continuation.resume(returning: status)
+                } else {
+                    self.continuation = continuation
+                    lock.signal()
+                }
+            }
+        }
+    }
+
+    private nonisolated static func authorizationURL(from output: String) -> URL? {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        return detector.matches(
+            in: output,
+            options: [],
+            range: NSRange(output.startIndex..., in: output)
+        )
+        .compactMap { match -> URL? in
+            guard let url = match.url,
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http",
+                  (url.host?.lowercased() ?? "").contains("devecostudio") else { return nil }
+            return url
+        }
+        .first
+    }
+
+    private nonisolated static func commandMessage(_ output: CommandOutput) -> String {
+        let lines = output.text
+            .split(whereSeparator: \.isNewline)
+            .map(String.init)
+            .map(ServerManager.redact)
+        let detail = lines
+            .last(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            ?? NSLocalizedString("The deveco command failed.", comment: "")
+        return "\(detail) (exit \(output.status))"
+    }
+
+    private nonisolated static func credentialFileURLs() -> [URL] {
+        var urls: [URL] = []
+        if let override = ProcessInfo.processInfo.environment["XDG_DATA_HOME"], !override.isEmpty {
+            urls.append(
+                URL(fileURLWithPath: override)
+                    .appendingPathComponent("deveco", isDirectory: true)
+                    .appendingPathComponent("auth.json")
+            )
+        }
+        if let server = serverCredentialFileURL() { urls.append(server) }
+        if let legacy = legacyCredentialFileURL() { urls.append(legacy) }
+        if let xdg = xdgCredentialFileURL() { urls.append(xdg) }
+        var seen = Set<URL>()
+        return urls.filter { seen.insert($0).inserted }
+    }
+
+    private nonisolated static func serverCredentialFileURL() -> URL? {
+        ServerManager.dataDirectory
+            .appendingPathComponent("deveco", isDirectory: true)
+            .appendingPathComponent("auth.json")
+    }
+
+    private nonisolated static func legacyCredentialFileURL() -> URL? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return URL(fileURLWithPath: home)
+            .appendingPathComponent(".local/share/deveco/auth.json")
+    }
+
+    private nonisolated static func xdgCredentialFileURL() -> URL? {
+        guard let xdg = ProcessInfo.processInfo.environment["XDG_DATA_HOME"], !xdg.isEmpty else {
+            return nil
+        }
+        return URL(fileURLWithPath: xdg)
+            .appendingPathComponent("deveco", isDirectory: true)
+            .appendingPathComponent("auth.json")
+    }
+}

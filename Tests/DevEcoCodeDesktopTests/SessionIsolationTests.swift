@@ -5,6 +5,7 @@ import XCTest
 final class SessionIsolationTests: XCTestCase {
     private var savedModels: [String: String] = [:]
     private var savedVariants: [String: String] = [:]
+    private var savedAgents: [String: String] = [:]
     private var savedDrafts: [String: String] = [:]
     private var savedDefaultModel = ""
 
@@ -12,10 +13,12 @@ final class SessionIsolationTests: XCTestCase {
         super.setUp()
         savedModels = AppSettings.sessionModels
         savedVariants = AppSettings.sessionVariants
+        savedAgents = AppSettings.sessionAgents
         savedDrafts = AppSettings.sessionDrafts
         savedDefaultModel = AppSettings.defaultSessionModel
         AppSettings.sessionModels = [:]
         AppSettings.sessionVariants = [:]
+        AppSettings.sessionAgents = [:]
         AppSettings.sessionDrafts = [:]
         AppSettings.defaultSessionModel = ""
         UserDefaults.standard.removeObject(forKey: "cachedSessions")
@@ -25,6 +28,7 @@ final class SessionIsolationTests: XCTestCase {
     override func tearDown() {
         AppSettings.sessionModels = savedModels
         AppSettings.sessionVariants = savedVariants
+        AppSettings.sessionAgents = savedAgents
         AppSettings.sessionDrafts = savedDrafts
         AppSettings.defaultSessionModel = savedDefaultModel
         super.tearDown()
@@ -253,6 +257,26 @@ final class SessionIsolationTests: XCTestCase {
 
         XCTAssertTrue(store.sessions.isEmpty)
         XCTAssertNil(store.selectedSessionID)
+    }
+
+    /// The per-session mode pick must not outlive the session that owns it.
+    /// Before this was cleaned up, every deleted conversation leaked an entry
+    /// in `sessionAgents` and a re-created id could inherit a stale mode.
+    func testSessionDeletionClearsPersistedAgentSelection() throws {
+        let store = SessionStore()
+        store.sessions = [
+            Session(id: "ses_mode", title: "mode", directory: nil, time: nil, revert: nil)
+        ]
+        store.selectedSessionID = "ses_mode"
+        store.selectedAgent = "plan"
+        XCTAssertEqual(AppSettings.sessionAgents["ses_mode"], "plan")
+
+        store.handle(try event(
+            #"{"type":"session.deleted","properties":{"sessionID":"ses_mode"}}"#
+        ))
+
+        XCTAssertNil(AppSettings.sessionAgents["ses_mode"])
+        XCTAssertNil(store.selectedAgent)
     }
 
     // MARK: Late work after deletion

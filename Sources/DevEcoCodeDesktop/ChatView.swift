@@ -10,9 +10,11 @@ struct ChatView: View {
     @EnvironmentObject var store: SessionStore
     @EnvironmentObject var providers: ProviderStore
     @EnvironmentObject var server: ServerManager
+    @EnvironmentObject var tooling: ToolingStore
 
-    /// Codex renders chat at 42rem (672px). The old 740px let paragraphs run
-    /// past a comfortable 80–90 character measure on a 16" display.
+    /// Codex renders chat at roughly 42–46rem. The composer and transcript
+    /// share one column; 736px keeps paragraphs readable while matching the
+    /// centered input width used by the desktop client.
     private let contentMaxWidth: CGFloat = 672
     /// Stable scroll target for the inline failure card at the transcript tail.
     private static let inlineErrorAnchor = "inline-error-anchor"
@@ -68,7 +70,21 @@ struct ChatView: View {
 
     private func applyCompletion(_ command: DevCommand) {
         let oldDraft = store.draft
-        store.draft = "/" + command.name + " "
+        store.draft = command.mentionText
+        if store.draft != oldDraft { store.bumpDraftToken() }
+        focusTrigger += 1
+    }
+
+    private func insertSkill(_ command: DevCommand) {
+        let insertion = command.mentionText
+        AppSettings.rememberRecentSkill(command.name)
+        let oldDraft = store.draft
+        let trimmed = oldDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            store.draft = insertion
+        } else {
+            store.draft = oldDraft + (oldDraft.hasSuffix(" ") ? "" : " ") + insertion
+        }
         if store.draft != oldDraft { store.bumpDraftToken() }
         focusTrigger += 1
     }
@@ -134,16 +150,16 @@ struct ChatView: View {
             attachMention(mentions[index])
             return true
         }
-        guard store.draft.hasPrefix("/"), !store.draft.contains(" "),
-              !commandMatches.isEmpty else { return false }
+        guard let token = commandPaletteToken,
+              store.draft.hasSuffix(token), !commandMatches.isEmpty else { return false }
         let index = min(paletteModel.paletteIndex, commandMatches.count - 1)
         applyCompletion(commandMatches[index])
         return true
     }
 
     /// Enter with a palette visible completes the highlighted candidate
-    /// instead of sending. "@" always completes; "/" only completes while no
-    /// arguments are typed yet, so "/cmd args" still sends normally.
+    /// instead of sending. "@" always completes; "/" and "$" only complete
+    /// while the token is still being typed, so arguments still send normally.
     private func handlePaletteReturn() -> Bool {
         let mentions = paletteModel.mentionMatches(draft: store.draft)
         if !mentions.isEmpty {
@@ -151,7 +167,8 @@ struct ChatView: View {
             attachMention(mentions[index])
             return true
         }
-        if store.draft.hasPrefix("/"), !store.draft.contains(" "), !commandMatches.isEmpty {
+        if let token = commandPaletteToken,
+           store.draft.hasSuffix(token), !commandMatches.isEmpty {
             let index = min(paletteModel.paletteIndex, commandMatches.count - 1)
             applyCompletion(commandMatches[index])
             return true
@@ -265,13 +282,29 @@ struct ChatView: View {
         store.draft = history[index]
         if store.draft != oldDraft { store.bumpDraftToken() }
     }
+    private var commandPaletteToken: String? {
+        Self.commandPaletteToken(in: store.draft)
+    }
+
+    static func commandPaletteToken(in draft: String) -> String? {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let marker = trimmed.lastIndex(where: { $0 == "/" || $0 == "$" }) else { return nil }
+        let token = String(trimmed[marker...])
+        guard token.count <= 40 else { return nil }
+        return token
+    }
+
     private var commandMatches: [DevCommand] {
-        guard store.draft.hasPrefix("/"), !store.commands.isEmpty else { return [] }
-        let typed = store.draft.dropFirst().split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
+        guard let token = commandPaletteToken, !store.commands.isEmpty else { return [] }
+        let marker = token.first == "$" ? "$" : "/"
+        let typed = token.dropFirst().lowercased()
         if typed.isEmpty {
-            return Array(store.commands.prefix(8))
+            return Array(store.commands.filter { marker == "$" ? $0.isSkill : !$0.isSkill }.prefix(8))
         }
-        return Array(store.commands.filter { $0.name.contains(typed.lowercased()) }.prefix(8))
+        return Array(store.commands.filter { command in
+            let matchesMarker = marker == "$" ? command.isSkill : !command.isSkill
+            return matchesMarker && command.name.lowercased().contains(typed)
+        }.prefix(8))
     }
 
     var body: some View {
@@ -565,7 +598,7 @@ struct ChatView: View {
                 }
             }
         }
-        .frame(maxWidth: 672, alignment: .leading)
+        .frame(maxWidth: contentMaxWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
         .padding(.top, 64)
     }
@@ -810,7 +843,8 @@ struct ChatView: View {
                 }
             }
             .font(.system(size: ChatTypography.meta(chatFontSize), weight: .medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.primary)
+            .padding(.vertical, 3)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -846,7 +880,7 @@ struct ChatView: View {
                     .frame(height: 14)
                 Button {
                     showModelPicker = false
-                    section = .providers
+                    ContentView.openModelsSettings()
                 } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 11))
@@ -980,27 +1014,71 @@ struct ChatView: View {
     }
 
     private var recentModelChoices: [ModelChoice] {
-        let choicesById = Dictionary(
-            uniqueKeysWithValues: providers.allModelChoices.map { ($0.id, $0) }
-        )
-        return AppSettings.recentModels.compactMap { choicesById[$0] }
+        let recentIDs = Set(AppSettings.recentModels)
+        return providers.allModelChoices
+            .filter { recentIDs.contains($0.id) }
+            .sorted { left, right in
+                let leftIndex = AppSettings.recentModels.firstIndex(of: left.id) ?? Int.max
+                let rightIndex = AppSettings.recentModels.firstIndex(of: right.id) ?? Int.max
+                return leftIndex < rightIndex
+            }
     }
 
     private var filteredModelGroups: [ModelGroup] {
         let query = modelQuery.trimmingCharacters(in: .whitespaces)
-        let choices: [ModelChoice]
+        return Self.groupModelChoices(
+            providers.allModelChoices,
+            query: query,
+            recentIDs: AppSettings.recentModels
+        )
+    }
+
+    /// The catalog may advertise hundreds of providers/models SwiftUI would
+    /// otherwise build into one sheet. Keep the unfiltered view bounded and
+    /// pin the signed-in provider plus recently used models to the front.
+    nonisolated static func groupModelChoices(
+        _ choices: [ModelChoice],
+        query: String,
+        recentIDs: [String]
+    ) -> [ModelGroup] {
+        let maxModelsPerProvider = 40
+        let maxVisibleModelGroups = 12
+        let matching: [ModelChoice]
         if query.isEmpty {
-            choices = providers.allModelChoices
+            matching = choices
         } else {
-            choices = providers.allModelChoices.filter {
+            matching = choices.filter {
                 $0.name.localizedCaseInsensitiveContains(query)
                     || $0.provider.localizedCaseInsensitiveContains(query)
                     || $0.id.localizedCaseInsensitiveContains(query)
             }
         }
-        return Dictionary(grouping: choices, by: \.provider)
-            .map { ModelGroup(provider: $0.key, choices: $0.value.sorted { $0.name < $1.name }) }
+        let recent = Set(recentIDs)
+        let recentOrder = Dictionary(
+            recentIDs.enumerated().map { ($0.element, $0.offset) },
+            uniquingKeysWith: min
+        )
+        let groups = Dictionary(grouping: matching, by: \.provider)
+            .map { provider, models in
+                let sorted = models.sorted { left, right in
+                    let leftRecent = recentOrder[left.id]
+                    let rightRecent = recentOrder[right.id]
+                    if leftRecent != nil || rightRecent != nil {
+                        return (leftRecent ?? Int.max) < (rightRecent ?? Int.max)
+                    }
+                    return left.name < right.name
+                }
+                let visible = query.isEmpty ? Array(sorted.prefix(maxModelsPerProvider)) : sorted
+                return ModelGroup(provider: provider, choices: visible)
+            }
             .sorted { $0.provider < $1.provider }
+        guard query.isEmpty else { return groups }
+        let pinned = groups.filter { group in
+            group.provider == "deveco" || group.choices.contains { recent.contains($0.id) }
+        }
+        let pinnedProviders = Set(pinned.map(\.provider))
+        let rest = groups.filter { !pinnedProviders.contains($0.provider) }
+        return Array((pinned + rest).prefix(maxVisibleModelGroups))
     }
 
     private func pickerSectionHeader(_ title: String) -> some View {
@@ -1080,34 +1158,86 @@ struct ChatView: View {
             Button {
                 selectEffort(nil)
             } label: {
-                if store.selectedVariant == nil {
-                    Label(NSLocalizedString("Default", comment: "default level"), systemImage: "checkmark")
-                } else {
-                    Text(NSLocalizedString("Default", comment: "default level"))
-                }
+                Text(NSLocalizedString("Default", comment: "default level"))
             }
             Divider()
             ForEach(effortVariants, id: \.self) { variant in
                 Button {
                     selectEffort(variant)
                 } label: {
-                    if store.selectedVariant == variant {
-                        Label(effortLabel(variant), systemImage: "checkmark")
-                    } else {
-                        Text(effortLabel(variant))
-                    }
+                    Text(effortLabel(variant))
                 }
             }
         } label: {
             Text(selectedEffortLabel)
                 .lineLimit(1)
                 .font(.system(size: ChatTypography.meta(chatFontSize), weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary)
+                .padding(.vertical, 3)
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .help(NSLocalizedString("Reasoning effort for this model", comment: ""))
+    }
+
+    /// DevEco Code exposes modes as primary agents. The server is the source
+    /// of truth: show what it actually supports, then the built-in modes the
+    /// bundled CLI knows about but this server version may not expose.
+    private static let knownModeIDs = ["build", "plan", "goal", "ask"]
+
+    private var availableModeAgents: [AgentInfo] {
+        let serverAgents = tooling.agents.filter { agent in
+            (agent.hidden ?? false) == false && (agent.mode ?? "primary") == "primary"
+        }
+        let byID = Dictionary(serverAgents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return Self.knownModeIDs.compactMap { id in
+            byID[id] ?? AgentInfo(
+                id: id,
+                model: nil,
+                description: nil,
+                system: nil,
+                mode: "primary",
+                hidden: false,
+                color: nil,
+                steps: nil
+            )
+        }
+    }
+
+    private func modeIsAvailable(_ id: String) -> Bool {
+        id == "build" || tooling.agents.contains {
+            $0.id == id && ($0.hidden ?? false) == false && ($0.mode ?? "primary") == "primary"
+        }
+    }
+
+    private func modeLabel(_ id: String) -> String {
+        switch id {
+        case "build": return NSLocalizedString("Mode: Build", comment: "DevEco Code mode")
+        case "plan": return NSLocalizedString("Mode: Plan", comment: "DevEco Code mode")
+        case "goal": return NSLocalizedString("Mode: Goal", comment: "DevEco Code mode")
+        case "ask": return NSLocalizedString("Mode: Ask", comment: "DevEco Code mode")
+        default: return id.capitalized
+        }
+    }
+
+    private func modeDescription(_ id: String) -> String {
+        switch id {
+        case "build":
+            return NSLocalizedString("Mode help: Build", comment: "DevEco Code mode")
+        case "plan":
+            return NSLocalizedString("Mode help: Plan", comment: "DevEco Code mode")
+        case "goal":
+            return NSLocalizedString("Mode help: Goal", comment: "DevEco Code mode")
+        case "ask":
+            return NSLocalizedString("Mode help: Ask", comment: "DevEco Code mode")
+        default:
+            return tooling.agents.first { $0.id == id }?.description ?? ""
+        }
+    }
+
+    private var selectedModeLabel: String {
+        modeLabel(store.selectedAgent ?? "build")
     }
 
     /// Access mode sits on the composer's left, next to "+", like Codex.
@@ -1131,6 +1261,7 @@ struct ChatView: View {
                 .lineLimit(1)
                 .font(.system(size: ChatTypography.meta(chatFontSize)))
                 .foregroundStyle(store.accessMode == .allowAll ? Color.orange : Color.secondary)
+                .padding(.vertical, 3)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

@@ -27,6 +27,10 @@ final class ProviderStore: ObservableObject {
     /// "providerID/modelID" → model, so `variants`/`contextLimit` (called for
     /// every composer render) stop scanning the model list.
     private var serverModelsByKey: [String: ServerModel] = [:]
+    /// OAuth providers such as `deveco` are advertised by `GET /provider`
+    /// after sign-in but are omitted from `GET /api/model`. Keep them in the
+    /// model picker so a successful login immediately exposes built-in models.
+    private var signedInCatalogModelChoices: [ModelChoice] = []
     /// Cached model list for pickers and hot-path lookups; rebuilt only when
     /// serverModels/providers change (was rebuilt+sorted on every access).
     @Published private(set) var allModelChoices: [ModelChoice] = []
@@ -98,6 +102,10 @@ final class ProviderStore: ObservableObject {
                 choices.append(choice)
                 lookup[id] = choice
             }
+        }
+        for choice in signedInCatalogModelChoices where seen.insert(choice.id).inserted {
+            choices.append(choice)
+            lookup[choice.id] = choice
         }
         let sorted = choices.sorted { ($0.provider, $0.name) < ($1.provider, $1.name) }
         allModelChoices = sorted
@@ -292,6 +300,8 @@ final class ProviderStore: ObservableObject {
             let response = try await catalogFetch
             guard generation == loadGeneration, api === self.api else { return }
             catalog = response.all.sorted { $0.displayName < $1.displayName }
+            signedInCatalogModelChoices = devecoCatalogModelChoices()
+            rebuildModelLookup()
         } catch {
             guard generation == loadGeneration, api === self.api else { return }
             errorMessage = UserFacingError.message(error)
@@ -304,6 +314,23 @@ final class ProviderStore: ObservableObject {
             // Model list is decoration for the picker; keep quiet on failure.
         }
         rebuildModelLookup()
+    }
+
+    /// Testable seam: Huawei models are advertised by `/provider` before a
+    /// sign-in, so they must only enter the model picker with a credential.
+    nonisolated static func devecoCatalogModelChoices(
+        catalog: [CatalogProvider],
+        hasCredential: Bool
+    ) -> [ModelChoice] {
+        guard hasCredential else { return [] }
+        return catalog.filter { $0.id == "deveco" }.flatMap { $0.modelChoices() }
+    }
+
+    private func devecoCatalogModelChoices() -> [ModelChoice] {
+        Self.devecoCatalogModelChoices(
+            catalog: catalog,
+            hasCredential: ProviderAuthService.hasDevecoCredential()
+        )
     }
 
     /// Whether a load that began before the latest mutation is still allowed

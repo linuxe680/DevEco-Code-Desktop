@@ -15,11 +15,12 @@ final class ComposerStateMachineTests: XCTestCase {
         state.draft = "  hello  "
         state.attachments = [attachment("a.txt")]
 
-        let submission = state.submit(model: "p/m", variant: "high", isBusy: false)
+        let submission = state.submit(model: "p/m", variant: "high", agent: "plan", isBusy: false)
 
         XCTAssertEqual(submission?.snapshot.text, "hello")
         XCTAssertEqual(submission?.snapshot.model, "p/m")
         XCTAssertEqual(submission?.snapshot.variant, "high")
+        XCTAssertEqual(submission?.snapshot.agent, "plan")
         XCTAssertEqual(submission?.snapshot.attachments.map(\.filename), ["a.txt"])
         XCTAssertEqual(submission?.queued, false)
         XCTAssertEqual(state.draft, "")
@@ -30,13 +31,13 @@ final class ComposerStateMachineTests: XCTestCase {
         var state = ComposerState()
         state.draft = "prompt"
 
-        XCTAssertEqual(state.submit(model: nil, variant: nil, isBusy: true)?.queued, true)
+        XCTAssertEqual(state.submit(model: nil, variant: nil, agent: nil, isBusy: true)?.queued, true)
     }
 
     func testSubmitEmptyDraftReturnsNil() {
         var state = ComposerState()
         state.draft = "   \n  "
-        XCTAssertNil(state.submit(model: nil, variant: nil, isBusy: false))
+        XCTAssertNil(state.submit(model: nil, variant: nil, agent: nil, isBusy: false))
     }
 
     func testSubmitAttachmentOnlyDraftProducesSnapshot() {
@@ -44,7 +45,7 @@ final class ComposerStateMachineTests: XCTestCase {
         state.draft = "  \n"
         state.attachments = [attachment("screenshot.png")]
 
-        let submission = state.submit(model: "p/m", variant: nil, isBusy: false)
+        let submission = state.submit(model: "p/m", variant: nil, agent: nil, isBusy: false)
 
         XCTAssertEqual(submission?.snapshot.text, "")
         XCTAssertEqual(submission?.snapshot.attachments.map(\.filename), ["screenshot.png"])
@@ -56,7 +57,7 @@ final class ComposerStateMachineTests: XCTestCase {
         var state = ComposerState()
         state.draft = ""
         state.attachments = []
-        XCTAssertNil(state.submit(model: nil, variant: nil, isBusy: false))
+        XCTAssertNil(state.submit(model: nil, variant: nil, agent: nil, isBusy: false))
     }
 
     func testEnqueueRemoveAndReorder() {
@@ -112,7 +113,7 @@ final class ComposerStateMachineTests: XCTestCase {
         state.draft = "draft"
         state.attachments = [attachment("draft.txt")]
 
-        state.editQueued(queued, model: nil, variant: nil)
+        state.editQueued(queued, model: nil, variant: nil, agent: nil)
 
         XCTAssertEqual(state.draft, "queued")
         XCTAssertTrue(state.attachments.isEmpty)
@@ -129,7 +130,7 @@ final class ComposerStateMachineTests: XCTestCase {
         )
         state.enqueue(queued)
 
-        state.editQueued(queued, model: nil, variant: nil)
+        state.editQueued(queued, model: nil, variant: nil, agent: nil)
 
         XCTAssertEqual(state.draft, "with attachment")
         XCTAssertEqual(state.attachments.map(\.filename), ["queued.txt"])
@@ -143,7 +144,7 @@ final class ComposerStateMachineTests: XCTestCase {
         state.draft = ""
         state.attachments = [attachment("draft.png")]
 
-        state.editQueued(queued, model: nil, variant: nil)
+        state.editQueued(queued, model: nil, variant: nil, agent: nil)
 
         XCTAssertEqual(state.draft, "queued")
         XCTAssertEqual(state.queue.count, 1)
@@ -156,7 +157,7 @@ final class ComposerStateMachineTests: XCTestCase {
         var state = ComposerState()
         let queued = QueuedPrompt(text: "queued", model: "p/high-effort", variant: "high")
         state.enqueue(queued)
-        state.editQueued(queued, model: "p/current", variant: "low")
+        state.editQueued(queued, model: "p/current", variant: "low", agent: "plan")
 
         XCTAssertEqual(state.draft, "queued")
     }
@@ -170,10 +171,32 @@ final class ComposerStateMachineTests: XCTestCase {
         state.enqueue(queued)
         state.draft = "draft"
 
-        state.editQueued(queued, model: "p/current", variant: "low")
+        state.editQueued(queued, model: "p/current", variant: "low", agent: "plan")
 
         XCTAssertEqual(state.queue.first?.text, "draft")
         XCTAssertEqual(state.queue.first?.model, "p/current")
         XCTAssertEqual(state.queue.first?.prompt.variant, "low")
+    }
+
+    func testCommandPaletteFiltersSkillsAndSlashCommandsSeparately() {
+        let slash = DevCommand(name: "review", description: nil, source: "command", template: "review", hints: [])
+        let skill = DevCommand(name: "commit", description: nil, source: "skill", template: "commit", hints: [])
+        let commands = [slash, skill]
+
+        XCTAssertEqual(ChatView.commandPaletteToken(in: "前置文字 /re"), "/re")
+        XCTAssertEqual(ChatView.commandPaletteToken(in: "前置文字 $co"), "$co")
+        let palette = ComposerPaletteModel()
+        XCTAssertEqual(palette.commandMatches(draft: "/", commands: commands).map(\.name), ["review"])
+        XCTAssertEqual(palette.commandMatches(draft: "$", commands: commands).map(\.name), ["commit"])
+        XCTAssertEqual(palette.commandMatches(draft: "说明 /re", commands: commands).map(\.name), ["review"])
+    }
+
+    func testInsertSkillFromSettingsKeepsRecentOrder() {
+        let previous = AppSettings.recentSkills
+        defer { AppSettings.recentSkills = previous }
+        AppSettings.recentSkills = []
+        XCTAssertEqual(AppSettings.rememberRecentSkill("review"), ["review"])
+        XCTAssertEqual(AppSettings.rememberRecentSkill("commit"), ["commit", "review"])
+        XCTAssertEqual(AppSettings.rememberRecentSkill("review"), ["review", "commit"])
     }
 }

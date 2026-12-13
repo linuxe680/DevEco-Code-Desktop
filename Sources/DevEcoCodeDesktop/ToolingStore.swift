@@ -119,6 +119,7 @@ final class ToolingStore: ObservableObject {
         } else {
             async let skillsFetch: SkillListResponse = api.get("api/skill", query: query)
             async let agentsFetch: AgentListResponse = api.get("api/agent", query: query)
+            async let legacyAgentsFetch: [LegacyAgentInfo] = api.get("agent", query: query)
             async let mcpFetch: [String: MCPStatus] = api.get("mcp")
             async let capabilitiesFetch: ExperimentalCapabilities = api.get("experimental/capabilities")
             var skillsResult: Result<[SkillInfo], Error>
@@ -127,8 +128,17 @@ final class ToolingStore: ObservableObject {
             var capabilitiesResult: Result<ExperimentalCapabilities, Error>
             do { skillsResult = .success(try await skillsFetch.data) }
             catch { skillsResult = .failure(error) }
-            do { agentsResult = .success(try await agentsFetch.data) }
-            catch { agentsResult = .failure(error) }
+            do {
+                let primary = try await agentsFetch.data
+                let legacy = (try? await legacyAgentsFetch) ?? []
+                agentsResult = .success(Self.mergeAgents(primary, legacy))
+            } catch {
+                do {
+                    agentsResult = .success(try await legacyAgentsFetch.map(\.agentInfo))
+                } catch {
+                    agentsResult = .failure(error)
+                }
+            }
             do { mcpResult = .success(try await mcpFetch) }
             catch { mcpResult = .failure(error) }
             do { capabilitiesResult = .success(try await capabilitiesFetch) }
@@ -156,6 +166,22 @@ final class ToolingStore: ObservableObject {
         if current == generation {
             isLoading = false
         }
+    }
+
+    /// `/api/agent` omits some built-in primary agents (goal/ask) even though
+    /// `/agent` reports them. Keep the richer v2 entries and append visible
+    /// primary agents the v2 list missed.
+    static func mergeAgents(_ primary: [AgentInfo], _ legacy: [LegacyAgentInfo]) -> [AgentInfo] {
+        var seen = Set(primary.map(\.id))
+        var merged = primary
+        for info in legacy {
+            guard !seen.contains(info.name),
+                  (info.hidden ?? false) == false,
+                  (info.mode ?? "primary") == "primary" else { continue }
+            seen.insert(info.name)
+            merged.append(info.agentInfo)
+        }
+        return merged
     }
 
     func connectMCP(_ name: String) async {

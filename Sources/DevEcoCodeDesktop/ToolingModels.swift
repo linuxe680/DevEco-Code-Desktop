@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 struct SkillInfo: Decodable, Identifiable, Equatable {
     let name: String
@@ -29,6 +30,30 @@ struct AgentInfo: Decodable, Identifiable, Equatable {
     let hidden: Bool?
     let color: String?
     let steps: Int?
+}
+
+/// Legacy `/agent` payload. It uses `name` instead of `id` and omits the
+/// system prompt, but it is the endpoint that still exposes every built-in
+/// primary agent (notably `goal` and `ask`).
+struct LegacyAgentInfo: Decodable, Equatable {
+    let name: String
+    let description: String?
+    let mode: String?
+    let hidden: Bool?
+    let color: String?
+
+    var agentInfo: AgentInfo {
+        AgentInfo(
+            id: name,
+            model: nil,
+            description: description,
+            system: nil,
+            mode: mode,
+            hidden: hidden,
+            color: color,
+            steps: nil
+        )
+    }
 }
 
 struct AgentListResponse: Decodable {
@@ -74,6 +99,16 @@ enum MCPStatus: Decodable, Equatable {
         switch self {
         case .failed(let message), .needsClientRegistration(let message): return message
         default: return nil
+        }
+    }
+
+    var statusColor: Color {
+        switch self {
+        case .connected: return .green
+        case .failed: return .red
+        case .needsAuth, .needsClientRegistration: return .orange
+        case .disabled: return .secondary
+        case .unknown: return .secondary
         }
     }
 

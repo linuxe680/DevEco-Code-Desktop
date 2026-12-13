@@ -98,6 +98,34 @@ final class StoreCleanupFixTests: XCTestCase {
         XCTAssertNotNil(store.errorMessage)
     }
 
+    /// `/api/agent` hides goal/ask; `/agent` still reports them as visible
+    /// primary agents. The merge must add those two without duplicating
+    /// build/plan or surfacing hidden/subagent entries.
+    func testLegacyAgentMergeAddsGoalAndAsk() throws {
+        let build = try JSONDecoder().decode(
+            AgentInfo.self,
+            from: Data(#"{"id":"build","mode":"primary","hidden":false,"system":"s"}"#.utf8)
+        )
+        let plan = try JSONDecoder().decode(
+            AgentInfo.self,
+            from: Data(#"{"id":"plan","mode":"primary","hidden":false,"system":"p"}"#.utf8)
+        )
+        let legacy = [
+            LegacyAgentInfo(name: "build", description: "duplicate", mode: "primary", hidden: nil, color: nil),
+            LegacyAgentInfo(name: "goal", description: "goal agent", mode: "primary", hidden: nil, color: "info"),
+            LegacyAgentInfo(name: "ask", description: "ask agent", mode: "primary", hidden: nil, color: "#A89FF9"),
+            LegacyAgentInfo(name: "debug", description: "hidden", mode: "primary", hidden: true, color: nil),
+            LegacyAgentInfo(name: "general", description: "subagent", mode: "subagent", hidden: nil, color: nil),
+        ]
+
+        let merged = ToolingStore.mergeAgents([build, plan], legacy)
+
+        XCTAssertEqual(merged.map(\.id), ["build", "plan", "goal", "ask"])
+        XCTAssertEqual(merged.first(where: { $0.id == "build" })?.system, "s")
+        XCTAssertEqual(merged.first(where: { $0.id == "goal" })?.description, "goal agent")
+        XCTAssertEqual(merged.first(where: { $0.id == "ask" })?.color, "#A89FF9")
+    }
+
     // MARK: - URL / project switch cleanup
 
     /// Switching servers must not serve the old server's providers while the

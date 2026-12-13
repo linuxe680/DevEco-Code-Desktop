@@ -3,40 +3,69 @@ import AppKit
 import UniformTypeIdentifiers
 import UserNotifications
 
-struct SettingsView: View {
-    private enum Pane: String, Identifiable, CaseIterable {
-        case general, server, chat, shortcuts, permissions, tools, usage, about
+enum SettingsPane: String, CaseIterable, Identifiable {
+    case general, models, server, chat, shortcuts, permissions, tools, usage, about
 
-        var id: String { rawValue }
+    var id: String { rawValue }
 
-        var title: String {
-            switch self {
-            case .general: return NSLocalizedString("General", comment: "")
-            case .server: return NSLocalizedString("Server", comment: "")
-            case .chat: return NSLocalizedString("Chat", comment: "")
-            case .shortcuts: return NSLocalizedString("Shortcuts", comment: "")
-            case .permissions: return NSLocalizedString("Permissions", comment: "")
-            case .tools: return NSLocalizedString("Agents & Tools", comment: "")
-            case .usage: return NSLocalizedString("Usage", comment: "")
-            case .about: return NSLocalizedString("About", comment: "")
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .general: return "gearshape"
-            case .server: return "server.rack"
-            case .chat: return "bubble.left.and.bubble.right"
-            case .shortcuts: return "keyboard"
-            case .permissions: return "lock.shield"
-            case .tools: return "wrench.and.screwdriver"
-            case .usage: return "chart.bar"
-            case .about: return "info.circle"
-            }
+    var title: String {
+        switch self {
+        case .general: return NSLocalizedString("General", comment: "")
+        case .models: return NSLocalizedString("Models & Providers", comment: "")
+        case .server: return NSLocalizedString("Server", comment: "")
+        case .chat: return NSLocalizedString("Chat", comment: "")
+        case .shortcuts: return NSLocalizedString("Shortcuts", comment: "")
+        case .permissions: return NSLocalizedString("Permissions", comment: "")
+        case .tools: return NSLocalizedString("Agents & Tools", comment: "")
+        case .usage: return NSLocalizedString("Usage", comment: "")
+        case .about: return NSLocalizedString("About", comment: "")
         }
     }
 
-    @State private var selection: Pane = .general
+    var symbol: String {
+        switch self {
+        case .general: return "gearshape"
+        case .models: return "sparkles.rectangle.stack"
+        case .server: return "server.rack"
+        case .chat: return "bubble.left.and.bubble.right"
+        case .shortcuts: return "keyboard"
+        case .permissions: return "lock.shield"
+        case .tools: return "wrench.and.screwdriver"
+        case .usage: return "chart.bar"
+        case .about: return "info.circle"
+        }
+    }
+}
+
+enum SettingsNavigation {
+    static let requestedPaneKey = "com.deveco.settings.requestedPane"
+
+    static func requestPane(_ pane: SettingsPane) {
+        UserDefaults.standard.set(pane.rawValue, forKey: requestedPaneKey)
+    }
+
+    static func consumeRequestedPane() -> SettingsPane? {
+        guard let raw = UserDefaults.standard.string(forKey: requestedPaneKey),
+              let pane = SettingsPane(rawValue: raw) else { return nil }
+        UserDefaults.standard.removeObject(forKey: requestedPaneKey)
+        return pane
+    }
+}
+
+struct SettingsView: View {
+    @State private var selection: SettingsPane
+
+    private var screenVisibleWidth: CGFloat {
+        NSScreen.main?.visibleFrame.width ?? 1440
+    }
+
+    private var screenVisibleHeight: CGFloat {
+        NSScreen.main?.visibleFrame.height ?? 900
+    }
+
+    init() {
+        _selection = State(initialValue: SettingsNavigation.consumeRequestedPane() ?? .general)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -48,7 +77,7 @@ struct SettingsView: View {
                     .padding(.top, 18)
                     .padding(.bottom, 8)
 
-                ForEach(Pane.allCases) { pane in
+                ForEach(SettingsPane.allCases) { pane in
                     Button {
                         selection = pane
                     } label: {
@@ -83,6 +112,7 @@ struct SettingsView: View {
             Group {
                 switch selection {
                 case .general: GeneralSettingsPane()
+                case .models: ProvidersView()
                 case .server: ServerSettingsPane()
                 case .chat: ChatSettingsPane()
                 case .shortcuts: ShortcutsSettingsPane()
@@ -95,7 +125,11 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 900, minHeight: 680)
+            .frame(width: max(screenVisibleWidth * 0.62, 900), height: max(screenVisibleHeight * 0.72, 680))
         .background(Theme.canvas)
+        .onReceive(NotificationCenter.default.publisher(for: .openModelsSettings)) { _ in
+            selection = .models
+        }
     }
 }
 
@@ -223,6 +257,42 @@ private struct ShortcutsSettingsPane: View {
 private struct ToolsSettingsPane: View {
     @EnvironmentObject var tooling: ToolingStore
     @EnvironmentObject var server: ServerManager
+    @State private var mcpSearch = ""
+    @State private var expandedMCP: String?
+    @State private var skillSearch = ""
+
+    private var filteredSkills: [SkillInfo] {
+        let query = skillSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return tooling.skills }
+        return tooling.skills.filter { skill in
+            skill.name.localizedCaseInsensitiveContains(query)
+                || (skill.description ?? "").localizedCaseInsensitiveContains(query)
+                || skill.location.localizedCaseInsensitiveContains(query)
+                || skill.content.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var recentSkills: [SkillInfo] {
+        let skillsByName = Dictionary(tooling.skills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        return AppSettings.recentSkills.compactMap { skillsByName[$0] }
+    }
+
+    private func insertSkill(_ skill: SkillInfo) {
+        NotificationCenter.default.post(name: .insertSkill, object: skill.name)
+        NotificationCenter.postToKeyWindow(.insertSkill)
+    }
+
+    private var filteredMCPNames: [String] {
+        let names = tooling.mcpStatus.keys.sorted()
+        let query = mcpSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return names }
+        return names.filter { name in
+            let status = tooling.mcpStatus[name] ?? .unknown("")
+            return name.localizedCaseInsensitiveContains(query)
+                || status.localizedLabel.localizedCaseInsensitiveContains(query)
+                || (status.detail ?? "").localizedCaseInsensitiveContains(query)
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -257,7 +327,32 @@ private struct ToolsSettingsPane: View {
                     if tooling.skills.isEmpty {
                         emptyText(NSLocalizedString("No skills available.", comment: ""))
                     } else {
-                        ForEach(tooling.skills) { skill in
+                        TextField(NSLocalizedString("Search skills", comment: ""), text: $skillSearch)
+                            .textFieldStyle(.roundedBorder)
+                        if !recentSkills.isEmpty && skillSearch.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(NSLocalizedString("Recently used", comment: ""))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                HStack(spacing: 6) {
+                                    ForEach(recentSkills.prefix(6)) { skill in
+                                        Button {
+                                            insertSkill(skill)
+                                        } label: {
+                                            Text("$" + skill.name)
+                                                .font(.system(size: 11, design: .monospaced))
+                                        }
+                                        .controlSize(.small)
+                                        .help(NSLocalizedString("Insert into the composer", comment: ""))
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if filteredSkills.isEmpty {
+                            emptyText(NSLocalizedString("No matching skills.", comment: ""))
+                        }
+                        ForEach(filteredSkills) { skill in
                             DisclosureGroup {
                                 Text(skill.content)
                                     .font(.system(size: 11, design: .monospaced))
@@ -273,6 +368,9 @@ private struct ToolsSettingsPane: View {
                                                 .font(.caption)
                                                 .foregroundStyle(.blue)
                                         }
+                                        Spacer()
+                                        Button(NSLocalizedString("Insert", comment: "")) { insertSkill(skill) }
+                                        .controlSize(.small)
                                     }
                                     Text(skill.description ?? skill.location)
                                         .font(.caption)
@@ -328,35 +426,68 @@ private struct ToolsSettingsPane: View {
                     if tooling.mcpStatus.isEmpty {
                         emptyText(NSLocalizedString("No MCP servers configured.", comment: ""))
                     } else {
-                        ForEach(tooling.mcpStatus.keys.sorted(), id: \.self) { name in
+                        TextField(NSLocalizedString("Search MCP servers", comment: ""), text: $mcpSearch)
+                            .textFieldStyle(.roundedBorder)
+                        if filteredMCPNames.isEmpty {
+                            emptyText(NSLocalizedString("No matching MCP servers.", comment: ""))
+                        }
+                        ForEach(filteredMCPNames, id: \.self) { name in
                             let status = tooling.mcpStatus[name] ?? .unknown("")
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(name)
-                                        .font(.system(size: 13, weight: .medium))
-                                    Text(status.localizedLabel)
-                                        .font(.caption)
-                                        .foregroundStyle(status == .connected ? .green : .secondary)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Circle()
+                                        .fill(status.statusColor)
+                                        .frame(width: 7, height: 7)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(name)
+                                            .font(.system(size: 13, weight: .medium))
+                                        Text(status.localizedLabel)
+                                            .font(.caption)
+                                            .foregroundStyle(status.statusColor)
+                                    }
+                                    Spacer()
                                     if let detail = status.detail, !detail.isEmpty {
+                                        Button {
+                                            withAnimation(.easeOut(duration: 0.15)) {
+                                                expandedMCP = expandedMCP == name ? nil : name
+                                            }
+                                        } label: {
+                                            Image(systemName: expandedMCP == name ? "chevron.up" : "chevron.down")
+                                                .font(.system(size: 10, weight: .semibold))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(NSLocalizedString("Show MCP details", comment: ""))
+                                    }
+                                    if status.canDisconnect {
+                                        Button(NSLocalizedString("Disconnect", comment: "")) {
+                                            Task { await tooling.disconnectMCP(name) }
+                                        }
+                                        .controlSize(.small)
+                                    } else if status.canConnect {
+                                        Button(NSLocalizedString("Connect", comment: "")) {
+                                            Task { await tooling.connectMCP(name) }
+                                        }
+                                        .controlSize(.small)
+                                    }
+                                }
+                                if expandedMCP == name, let detail = status.detail, !detail.isEmpty {
+                                    HStack(alignment: .top, spacing: 8) {
                                         Text(detail)
                                             .font(.caption2)
-                                            .foregroundStyle(.red)
+                                            .foregroundStyle(.secondary)
                                             .textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        Button(NSLocalizedString("Copy", comment: "")) {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(detail, forType: .string)
+                                        }
+                                        .controlSize(.small)
                                     }
-                                }
-                                Spacer()
-                                if status.canDisconnect {
-                                    Button(NSLocalizedString("Disconnect", comment: "")) {
-                                        Task { await tooling.disconnectMCP(name) }
-                                    }
-                                    .controlSize(.small)
-                                } else if status.canConnect {
-                                    Button(NSLocalizedString("Connect", comment: "")) {
-                                        Task { await tooling.connectMCP(name) }
-                                    }
-                                    .controlSize(.small)
+                                    .padding(8)
+                                    .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 6))
                                 }
                             }
+                            .padding(.vertical, 4)
                         }
                     }
                 }
@@ -1168,6 +1299,8 @@ private struct ChatSettingsPane: View {
     private var expandThinking = false
     @AppStorage(AppSettings.Keys.defaultSessionModel)
     private var defaultSessionModel = ""
+    @AppStorage(AppSettings.Keys.defaultAccessMode)
+    private var defaultAccessMode = SessionAccessMode.ask.rawValue
     @AppStorage(AppSettings.Keys.notifyOnComplete)
     private var notifyOnComplete = false
     @AppStorage(AppSettings.Keys.playSoundOnComplete)
@@ -1262,6 +1395,19 @@ private struct ChatSettingsPane: View {
                     .labelsHidden()
                     .frame(maxWidth: 320, alignment: .leading)
                 }
+
+                SettingsSection(
+                    title: NSLocalizedString("Default access mode for new sessions", comment: ""),
+                    subtitle: NSLocalizedString("New conversations start in this approval mode. Existing conversations keep their own.", comment: "")
+                ) {
+                    Picker("", selection: $defaultAccessMode) {
+                        ForEach(SessionAccessMode.allCases) { mode in
+                            Text(mode.label).tag(mode.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 320, alignment: .leading)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 18)
@@ -1283,19 +1429,43 @@ private struct ChatSettingsPane: View {
 private struct PermissionsSettingsPane: View {
     @EnvironmentObject var providers: ProviderStore
     @EnvironmentObject var store: SessionStore
+    @State private var ruleSearch = ""
+
+    private var filteredSavedPermissions: [SavedPermission] {
+        let query = ruleSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return providers.savedPermissions }
+        return providers.savedPermissions.filter { saved in
+            (saved.resource ?? saved.id).localizedCaseInsensitiveContains(query)
+                || (saved.action ?? "").localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var filteredDeniedRules: [String] {
+        let query = ruleSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return store.deniedPermissionRules }
+        return store.deniedPermissionRules.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 SettingsSection(
+                    title: NSLocalizedString("Approval rules", comment: ""),
+                    subtitle: NSLocalizedString("Review what the agent is allowed or denied to run automatically.", comment: "")
+                ) {
+                    TextField(NSLocalizedString("Search rules", comment: ""), text: $ruleSearch)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                SettingsSection(
                     title: NSLocalizedString("Saved permission rules", comment: ""),
                     subtitle: NSLocalizedString("These were granted with “Always allow” on permission cards. Tools matching them run without asking — revoke any you no longer trust.", comment: "")
                 ) {
-                    if providers.savedPermissions.isEmpty {
+                    if filteredSavedPermissions.isEmpty {
                         emptyRow(NSLocalizedString("No saved permission rules.", comment: ""))
                     } else {
                         LazyVStack(spacing: 0) {
-                            ForEach(providers.savedPermissions) { saved in
+                            ForEach(filteredSavedPermissions) { saved in
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(saved.resource ?? saved.id)
@@ -1314,7 +1484,7 @@ private struct PermissionsSettingsPane: View {
                                 }
                                 .padding(.vertical, 8)
                                 .padding(.horizontal, 10)
-                                if saved.id != providers.savedPermissions.last?.id {
+                                if saved.id != filteredSavedPermissions.last?.id {
                                     Divider()
                                 }
                             }
@@ -1327,11 +1497,19 @@ private struct PermissionsSettingsPane: View {
                     title: NSLocalizedString("Always denied", comment: ""),
                     subtitle: NSLocalizedString("These were refused with “Deny” on permission cards. Matching requests are rejected without asking — revoke one to be asked again.", comment: "")
                 ) {
-                    if store.deniedPermissionRules.isEmpty {
+                    HStack {
+                        Spacer()
+                        Button(NSLocalizedString("Clear all denied", comment: "")) {
+                            store.clearDeniedPermissionRules()
+                        }
+                        .controlSize(.small)
+                        .disabled(store.deniedPermissionRules.isEmpty)
+                    }
+                    if filteredDeniedRules.isEmpty {
                         emptyRow(NSLocalizedString("No denied rules.", comment: ""))
                     } else {
                         LazyVStack(spacing: 0) {
-                            ForEach(store.deniedPermissionRules, id: \.self) { rule in
+                            ForEach(filteredDeniedRules, id: \.self) { rule in
                                 let parts = Self.split(rule)
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -1351,7 +1529,7 @@ private struct PermissionsSettingsPane: View {
                                 }
                                 .padding(.vertical, 8)
                                 .padding(.horizontal, 10)
-                                if rule != store.deniedPermissionRules.last {
+                                if rule != filteredDeniedRules.last {
                                     Divider()
                                 }
                             }
