@@ -70,4 +70,15 @@ final class ComposerScrollTests: XCTestCase {
         XCTAssertEqual(atCap, 148)
         XCTAssertFalse(ComposerHeightPolicy.needsScroller(for: atCap))
     }
+
+    // MARK: - Placeholder alignment
+
+    func testPlaceholderUsesTextContainerOriginAndLineFragmentPadding() {
+        let origin = ComposerHeightPolicy.placeholderOrigin(
+            textContainerOrigin: CGPoint(x: 4, y: 6),
+            lineFragmentPadding: 5
+        )
+        XCTAssertEqual(origin.x, 9)
+        XCTAssertEqual(origin.y, 6)
+    }
 }

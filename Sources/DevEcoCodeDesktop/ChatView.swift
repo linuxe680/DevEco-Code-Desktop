@@ -61,8 +61,6 @@ struct ChatView: View {
     @State private var dragHover = false
     @State private var showModelPicker = false
     @State private var modelQuery = ""
-    @State private var modelSection = "all"
-    @FocusState private var modelSearchFocused: Bool
     /// Emits the launch-to-composer marker exactly once per process so a GUI
     /// baseline can measure from `App.started` without counting session
     /// switches or window recreations.
@@ -837,8 +835,8 @@ struct ChatView: View {
         focusTrigger += 1
     }
 
-    /// Composer model picker: a Codex-style sheet with type-to-filter (64+
-    /// models make a nested menu painful) and a "recent" section.
+    /// Composer model picker: a Codex-style popover anchored above the model
+    /// button, with type-to-filter and a compact single-column list.
     private var composerModelMenu: some View {
         Button {
             modelQuery = ""
@@ -863,7 +861,7 @@ struct ChatView: View {
         .layoutPriority(-1)
         .help(NSLocalizedString("Choose model for this session", comment: ""))
         .accessibilityLabel(Text(NSLocalizedString("Choose model for this session", comment: "")))
-        .sheet(isPresented: $showModelPicker) {
+        .popover(isPresented: $showModelPicker, arrowEdge: .bottom) {
             modelPickerContent
         }
     }
@@ -874,11 +872,9 @@ struct ChatView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
                     .foregroundStyle(.tertiary)
-                TextField("Search models…", text: $modelQuery)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .focused($modelSearchFocused)
-                    .onSubmit { pickFirstModelResult() }
+                ModelPickerSearchField(text: $modelQuery) {
+                    pickFirstModelResult()
+                }
                 if !modelQuery.isEmpty {
                     Button { modelQuery = "" } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -917,125 +913,126 @@ struct ChatView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(Theme.chromeFill, in: RoundedRectangle(cornerRadius: 8))
-            .padding(.horizontal, 14)
-            .padding(.top, 14)
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
             Divider()
+                .padding(.top, 8)
 
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if modelQuery.isEmpty, !recentModelChoices.isEmpty {
-                        modelSectionButton(
-                            id: "recent",
-                            title: NSLocalizedString("Recent", comment: "model picker"),
-                            count: recentModelChoices.count
-                        )
-                    }
-                    ForEach(filteredModelGroups) { group in
-                        modelSectionButton(id: group.provider, title: group.provider, count: group.choices.count)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(width: 148)
-                .padding(.vertical, 6)
-                .background(Theme.chromeFill)
-
-                Divider()
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if modelSection == "all" {
-                            modelPickerRow(id: nil, name: serverDefaultMenuLabel, provider: nil) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(modelPickerEntries) { entry in
+                        switch entry {
+                        case .serverDefault:
+                            ModelPickerRowView(
+                                name: serverDefaultMenuLabel,
+                                provider: nil,
+                                contextWindow: 0,
+                                reasoning: false,
+                                selected: store.selectedModel == nil
+                            ) {
                                 pickModel(nil)
                             }
-                            Divider().padding(.vertical, 4)
-                        }
-                        if modelSection == "recent" {
-                            pickerSectionHeader(NSLocalizedString("Recent", comment: "model picker"))
-                            ForEach(recentModelChoices) { choice in
-                                modelPickerRow(id: choice.id, name: choice.name, provider: choice.provider) {
-                                    pickModel(choice.id)
-                                }
+                        case .divider:
+                            Divider()
+                                .frame(maxWidth: .infinity)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                        case .header(let title):
+                            pickerSectionHeader(title)
+                        case .model(_, let id, let name, let provider, let contextWindow, let reasoning):
+                            ModelPickerRowView(
+                                name: name,
+                                provider: provider,
+                                contextWindow: contextWindow,
+                                reasoning: reasoning,
+                                selected: id == store.selectedModel
+                            ) {
+                                pickModel(id)
                             }
-                        } else {
-                            ForEach(sectionGroups) { group in
-                                if modelSection == "all" {
-                                    pickerSectionHeader(group.provider)
-                                }
-                                ForEach(group.choices) { choice in
-                                    modelPickerRow(id: choice.id, name: choice.name, provider: nil) {
-                                        pickModel(choice.id)
-                                    }
-                                }
-                            }
-                        }
-                        if sectionGroups.isEmpty && (modelSection != "recent" || recentModelChoices.isEmpty) {
-                            Text(String(format: NSLocalizedString("No models match “%@”", comment: ""), modelQuery))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.tertiary)
-                                .padding(12)
                         }
                     }
-                    .padding(.vertical, 4)
+
+                    if filteredModelGroups.isEmpty {
+                        Text(String(format: NSLocalizedString("No models match “%@”", comment: ""), modelQuery))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                .frame(maxHeight: 360)
+                .padding(.vertical, 4)
+                .padding(.horizontal, 4)
             }
+            .frame(height: modelPickerListHeight)
         }
-        .frame(width: 560)
-        .padding(.bottom, 10)
-        .onChange(of: modelQuery) { _ in
-            if !modelQuery.isEmpty { modelSection = "all" }
-        }
-        .onAppear {
-            DispatchQueue.main.async { modelSearchFocused = true }
-        }
+        .frame(width: 400)
+        .padding(.bottom, 6)
         .onExitCommand { showModelPicker = false }
-    }
-
-    private var sectionGroups: [ModelGroup] {
-        if modelSection == "recent" || modelSection == "all" {
-            return filteredModelGroups
-        }
-        return filteredModelGroups.filter { $0.provider == modelSection }
-    }
-
-    private func modelSectionButton(id: String, title: String, count: Int? = nil) -> some View {
-        Button {
-            modelSection = id
-        } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(modelSection == id ? Color.accentColor : Color.secondary.opacity(0.35))
-                    .frame(width: 5, height: 5)
-                Text(title)
-                    .font(.system(size: 12, weight: modelSection == id ? .semibold : .regular))
-                    .foregroundStyle(modelSection == id ? Color.accentColor : Color.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let count {
-                    Text("\(count)")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
-                }
-                Spacer(minLength: 4)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     /// Enter in the search field picks the first visible row, matching the
     /// command-palette style of the rest of the app.
     private func pickFirstModelResult() {
-        if modelSection == "recent", let first = recentModelChoices.first {
+        if modelQuery.isEmpty, let first = recentModelChoices.first {
             pickModel(first.id)
             return
         }
-        if let first = sectionGroups.first?.choices.first {
+        if let first = filteredModelGroups.first?.choices.first {
             pickModel(first.id)
         }
+    }
+
+    private var modelPickerEntries: [ModelPickerEntry] {
+        var entries: [ModelPickerEntry] = [.serverDefault, .divider("top")]
+        if modelQuery.isEmpty, !recentModelChoices.isEmpty {
+            entries.append(.header(NSLocalizedString("Recent", comment: "model picker")))
+            entries.append(contentsOf: recentModelChoices.map { choice in
+                .model(
+                    scope: "recent",
+                    id: choice.id,
+                    name: choice.name,
+                    provider: choice.provider,
+                    contextWindow: choice.contextWindow,
+                    reasoning: choice.reasoning
+                )
+            })
+            entries.append(.divider("recent"))
+        }
+        for group in filteredModelGroups {
+            entries.append(.header(group.provider))
+            entries.append(contentsOf: group.choices.map { choice in
+                .model(
+                    scope: "group-\(group.provider)",
+                    id: choice.id,
+                    name: choice.name,
+                    provider: nil,
+                    contextWindow: choice.contextWindow,
+                    reasoning: choice.reasoning
+                )
+            })
+        }
+        return entries
+    }
+
+    private var modelPickerListHeight: CGFloat {
+        var height: CGFloat = 8
+        for entry in modelPickerEntries {
+            switch entry {
+            case .serverDefault:
+                height += 32
+            case .divider(_):
+                height += 11
+            case .header(_):
+                height += 24
+            case .model(_, _, _, let provider, _, _):
+                height += provider?.isEmpty == false ? 42 : 32
+            }
+        }
+        if filteredModelGroups.isEmpty {
+            height += 42
+        }
+        return min(max(height, 44), 420)
     }
 
     private var recentModelChoices: [ModelChoice] {
@@ -1111,62 +1108,9 @@ struct ChatView: View {
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.tertiary)
             .textCase(.uppercase)
-            .padding(.horizontal, 10)
-            .padding(.top, 6)
-            .padding(.bottom, 2)
-    }
-
-    private func modelPickerRow(
-        id: String?,
-        name: String,
-        provider: String?,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name)
-                        .font(.system(size: 13))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if let provider, !provider.isEmpty {
-                        Text(provider)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 6)
-                if let choice = modelChoice(id) {
-                    if choice.contextWindow > 0 {
-                        Text(compactTokenCount(Double(choice.contextWindow)))
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
-                            .monospacedDigit()
-                    }
-                    if choice.reasoning {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.purple)
-                            .help(NSLocalizedString("Reasoning model", comment: "model badge"))
-                    }
-                }
-                if id == store.selectedModel {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-    }
-
-    private func modelChoice(_ id: String?) -> ModelChoice? {
-        guard let id else { return nil }
-        return providers.allModelChoices.first { $0.id == id }
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+            .padding(.bottom, 3)
     }
 
     private func pickModel(_ id: String?) {
@@ -1892,7 +1836,6 @@ struct ChatView: View {
             // session's models with the old query.
             showModelPicker = false
             modelQuery = ""
-            modelSection = "all"
             paletteModel.reset()
             historyIndex = nil
             draftBeforeHistory = ""
@@ -1909,6 +1852,112 @@ struct ChatView: View {
         }
     }
 }
+
+private struct ModelPickerSearchField: View {
+    @Binding var text: String
+    let onSubmit: () -> Void
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        TextField("Search models…", text: $text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+            .focused($isFocused)
+            .onSubmit(onSubmit)
+            .onAppear {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    isFocused = true
+                }
+            }
+    }
+}
+
+private enum ModelPickerEntry: Identifiable {
+    case serverDefault
+    case divider(String)
+    case header(String)
+    case model(
+        scope: String,
+        id: String,
+        name: String,
+        provider: String?,
+        contextWindow: Int,
+        reasoning: Bool
+    )
+
+    var id: String {
+        switch self {
+        case .serverDefault:
+            return "server-default"
+        case .divider(let name):
+            return "divider-\(name)"
+        case .header(let title):
+            return "header-\(title)"
+        case .model(let scope, let id, _, _, _, _):
+            return "model-\(scope)-\(id)"
+        }
+    }
+}
+
+private struct ModelPickerRowView: View {
+    let name: String
+    let provider: String?
+    let contextWindow: Int
+    let reasoning: Bool
+    let selected: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let provider, !provider.isEmpty {
+                        Text(provider)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                if contextWindow > 0 {
+                    Text(compactTokenCount(Double(contextWindow)))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
+                if reasoning {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.purple)
+                        .help(NSLocalizedString("Reasoning model", comment: "model badge"))
+                }
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isHovering ? Theme.hoverFill : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+    }
+}
+
 /// Memoizes the composer's context readout. Both the warning strip and the
 /// meter ask for it on every frame, and finding it means walking the
 /// transcript backwards to the newest assistant turn that reported context —

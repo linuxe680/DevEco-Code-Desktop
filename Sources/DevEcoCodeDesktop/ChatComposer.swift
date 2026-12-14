@@ -352,6 +352,19 @@ enum ComposerHeightPolicy {
     static func needsScroller(for contentHeight: CGFloat) -> Bool {
         contentHeight > maxVisible
     }
+
+    /// The custom placeholder must use the exact same line-fragment origin as
+    /// the text view's caret and typed text. Hard-coded offsets drift when the
+    /// container padding or macOS text metrics change.
+    static func placeholderOrigin(
+        textContainerOrigin: CGPoint,
+        lineFragmentPadding: CGFloat
+    ) -> CGPoint {
+        CGPoint(
+            x: textContainerOrigin.x + lineFragmentPadding,
+            y: textContainerOrigin.y
+        )
+    }
 }
 
 private final class ChatTextView: NSTextView {
@@ -476,8 +489,12 @@ private final class ChatTextView: NSTextView {
             .font: font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize),
             .foregroundColor: NSColor.tertiaryLabelColor,
         ]
+        let origin = ComposerHeightPolicy.placeholderOrigin(
+            textContainerOrigin: textContainerOrigin,
+            lineFragmentPadding: textContainer?.lineFragmentPadding ?? 5
+        )
         NSAttributedString(string: placeholder, attributes: attributes).draw(
-            at: NSPoint(x: textContainerInset.width + 5, y: textContainerInset.height - 3)
+            at: origin
         )
     }
 
