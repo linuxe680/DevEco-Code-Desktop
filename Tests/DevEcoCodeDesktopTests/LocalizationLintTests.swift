@@ -19,6 +19,8 @@ final class LocalizationLintTests: XCTestCase {
         "https://api.example.com/v1",
         "let answer = 42",
         "• %lld",
+        // Technical unit label kept in English, matching Codex.
+        "%@ tokens",
     ]
 
     private static let formatSpecifier = try! NSRegularExpression(

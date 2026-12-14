@@ -93,7 +93,7 @@
 "Files: %lld" = "文件数：%lld";
 "%lld models" = "%lld 个模型";
 "%lldk ctx" = "%lldk 上下文";
-"%@ tokens" = "%@ 个 token";
+"%@ tokens" = "%@ tokens";
 "Loading diff…" = "正在加载变更…";
 "No file changes in this session." = "本次会话没有文件改动。";
 "Copy code" = "复制代码";
