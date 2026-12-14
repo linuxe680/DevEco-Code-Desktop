@@ -214,6 +214,38 @@ final class P2FeatureTests: XCTestCase {
         XCTAssertEqual(store.selectedModel, "prov/live")
     }
 
+    func testPartialModelCatalogDoesNotResetPersistedPick() {
+        let previous = AppSettings.sessionModels
+        AppSettings.sessionModels = ["s1": "opencode/kept"]
+        defer { AppSettings.sessionModels = previous }
+        let store = SessionStore()
+        store.serverDefaultModel = "magpie/default"
+        store.selectedSessionID = "s1"
+        store.selectedModel = "opencode/kept"
+
+        // Config/providers can arrive before the server's model list. That
+        // intermediate snapshot must not make a valid saved pick look stale.
+        store.updateModelCatalog(["magpie/default"], isComplete: false)
+
+        XCTAssertEqual(store.selectedModel, "opencode/kept")
+        XCTAssertEqual(AppSettings.sessionModels["s1"], "opencode/kept")
+
+        store.updateModelCatalog(
+            ["magpie/default", "opencode/kept"],
+            isComplete: true
+        )
+        XCTAssertEqual(store.selectedModel, "opencode/kept")
+    }
+
+    func testSavedModelLabelDoesNotFlashServerDefaultWhileCatalogLoads() {
+        XCTAssertEqual(
+            ChatView.fallbackModelLabel(for: "opencode/hy4-flash-free"),
+            "hy4-flash-free"
+        )
+        XCTAssertNil(ChatView.fallbackModelLabel(for: nil))
+        XCTAssertNil(ChatView.fallbackModelLabel(for: ""))
+    }
+
     // MARK: Error summarization (regression: inline bubble showed the whole
     // JS stack plus "UnknownError: ProviderModelNotFoundError:" wrappers)
 

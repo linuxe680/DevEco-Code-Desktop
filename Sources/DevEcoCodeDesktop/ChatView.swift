@@ -788,10 +788,19 @@ struct ChatView: View {
     }
 
     private var selectedModelLabel: String {
-        guard let choice = resolvedModelChoice else {
-            return NSLocalizedString("Server default", comment: "")
+        if let choice = resolvedModelChoice {
+            return prettyModelName(choice.name)
         }
-        return prettyModelName(choice.name)
+        return Self.fallbackModelLabel(for: store.selectedModel)
+            ?? NSLocalizedString("Server default", comment: "")
+    }
+
+    /// While the provider catalog is still loading, show the saved model id
+    /// instead of briefly claiming the session reverted to "Server default".
+    nonisolated static func fallbackModelLabel(for id: String?) -> String? {
+        guard let id, !id.isEmpty else { return nil }
+        let modelID = id.split(separator: "/", maxSplits: 1).last.map(String.init) ?? id
+        return prettyModelName(modelID)
     }
 
     private var selectedModelProvider: String? {
@@ -890,6 +899,20 @@ struct ChatView: View {
                 }
                 .buttonStyle(.plain)
                 .help(NSLocalizedString("Manage models and providers", comment: ""))
+                Divider()
+                    .frame(height: 14)
+                Button {
+                    showModelPicker = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(NSLocalizedString("Close model picker", comment: ""))
+                .accessibilityLabel(Text(NSLocalizedString("Close model picker", comment: "")))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)

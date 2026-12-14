@@ -1971,6 +1971,17 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// Applies a model-list snapshot without treating a partially loaded
+    /// provider catalog as authoritative. `ProviderStore` publishes models
+    /// from config, provider catalog, and `/api/model` at different moments;
+    /// repairing during those intermediate states used to overwrite a valid
+    /// per-session pick with the server default on app restart.
+    func updateModelCatalog(_ models: Set<String>, isComplete: Bool) {
+        availableModels = models
+        guard isComplete else { return }
+        repairStaleModelSelection()
+    }
+
     private func stashVariantForSelectedSession() {
         guard let id = selectedSessionID else { return }
         variantsBySession[id] = selectedVariant ?? ""

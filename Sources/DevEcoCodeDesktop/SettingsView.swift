@@ -55,14 +55,6 @@ enum SettingsNavigation {
 struct SettingsView: View {
     @State private var selection: SettingsPane
 
-    private var screenVisibleWidth: CGFloat {
-        NSScreen.main?.visibleFrame.width ?? 1440
-    }
-
-    private var screenVisibleHeight: CGFloat {
-        NSScreen.main?.visibleFrame.height ?? 900
-    }
-
     init() {
         _selection = State(initialValue: SettingsNavigation.consumeRequestedPane() ?? .general)
     }
@@ -124,8 +116,14 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 900, minHeight: 680)
-            .frame(width: max(screenVisibleWidth * 0.62, 900), height: max(screenVisibleHeight * 0.72, 680))
+        .frame(
+            minWidth: 1120,
+            idealWidth: 1120,
+            maxWidth: .infinity,
+            minHeight: 820,
+            idealHeight: 820,
+            maxHeight: .infinity
+        )
         .background(Theme.canvas)
         .onReceive(NotificationCenter.default.publisher(for: .openModelsSettings)) { _ in
             selection = .models

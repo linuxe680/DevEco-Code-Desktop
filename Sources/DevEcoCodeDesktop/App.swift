@@ -313,7 +313,6 @@ struct DevEcoCodeDesktopApp: App {
                 .environmentObject(store)
                 .environmentObject(providers)
                 .environmentObject(tooling)
-                .frame(width: 1040, height: 820)
         }
     }
 }

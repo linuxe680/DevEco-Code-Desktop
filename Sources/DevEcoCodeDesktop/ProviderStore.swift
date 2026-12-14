@@ -38,6 +38,12 @@ final class ProviderStore: ObservableObject {
     /// `SessionStore.availableModels` from this at launch and on every provider
     /// update; rebuilding the Set at those call sites was duplicate work.
     @Published private(set) var allModelIDs: Set<String> = []
+    /// True only after config, provider catalog, and `/api/model` have all
+    /// loaded successfully for the current connection. Model repair must wait
+    /// for this flag: the three responses rebuild `allModelChoices` at
+    /// different times, and repairing against an intermediate list silently
+    /// resets a valid saved selection to the default after a restart.
+    @Published private(set) var isModelCatalogReady = false
     /// O(1) display-name lookup for message metadata (rebuilt on load).
     private var modelChoicesByID: [String: ModelChoice] = [:]
     private var modelNameBySuffix: [String: String] = [:]
@@ -240,9 +246,11 @@ final class ProviderStore: ObservableObject {
             serverModels = []
             defaultModel = ""
             errorMessage = nil
+            isModelCatalogReady = false
             rebuildModelLookup()
         }
         api = APIClient(baseURL: baseURL)
+        isModelCatalogReady = false
         connectionGeneration &+= 1
         loadGeneration &+= 1
         loadGenerationAtLastConnect = loadGeneration
@@ -274,6 +282,7 @@ final class ProviderStore: ObservableObject {
         errorMessage = nil
         serverModels = []
         defaultModel = ""
+        isModelCatalogReady = false
         rebuildModelLookup()
     }
 
@@ -281,6 +290,10 @@ final class ProviderStore: ObservableObject {
         guard let api else { return }
         loadGeneration &+= 1
         let generation = loadGeneration
+        isModelCatalogReady = false
+        var configLoaded = false
+        var catalogLoaded = false
+        var modelsLoaded = false
         async let configFetch: JSONValue = api.get("config")
         async let catalogFetch: CatalogResponse = api.get("provider")
         async let modelsFetch: ModelListResponse = api.get("api/model")
@@ -292,6 +305,7 @@ final class ProviderStore: ObservableObject {
             let providerObjects = rawConfig["provider"]?.objectValue ?? [:]
             providers = providerObjects.compactMap { ProviderEntry.parse(id: $0.key, value: $0.value) }
                 .sorted { $0.id < $1.id }
+            configLoaded = true
         } catch {
             guard generation == loadGeneration, api === self.api else { return }
             errorMessage = UserFacingError.message(error)
@@ -302,6 +316,7 @@ final class ProviderStore: ObservableObject {
             catalog = response.all.sorted { $0.displayName < $1.displayName }
             signedInCatalogModelChoices = devecoCatalogModelChoices()
             rebuildModelLookup()
+            catalogLoaded = true
         } catch {
             guard generation == loadGeneration, api === self.api else { return }
             errorMessage = UserFacingError.message(error)
@@ -310,10 +325,13 @@ final class ProviderStore: ObservableObject {
             let models = try await modelsFetch.data ?? []
             guard generation == loadGeneration, api === self.api else { return }
             serverModels = models
+            modelsLoaded = true
         } catch {
             // Model list is decoration for the picker; keep quiet on failure.
         }
+        guard generation == loadGeneration, api === self.api else { return }
         rebuildModelLookup()
+        isModelCatalogReady = configLoaded && catalogLoaded && modelsLoaded
     }
 
     /// Testable seam: Huawei models are advertised by `/provider` before a

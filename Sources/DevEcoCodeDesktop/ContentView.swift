@@ -206,15 +206,29 @@ struct ContentView: View {
                 server.start()
             }
             store.serverDefaultModel = providers.defaultModel
-            store.availableModels = providers.allModelIDs
+            store.updateModelCatalog(
+                providers.allModelIDs,
+                isComplete: providers.isModelCatalogReady
+            )
         }
         .onChange(of: providers.defaultModel) { _ in
             store.serverDefaultModel = providers.defaultModel
-            store.availableModels = providers.allModelIDs
+            store.updateModelCatalog(
+                providers.allModelIDs,
+                isComplete: providers.isModelCatalogReady
+            )
         }
         .onChange(of: providers.allModelChoices) { _ in
-            store.availableModels = providers.allModelIDs
-            store.repairStaleModelSelection()
+            store.updateModelCatalog(
+                providers.allModelIDs,
+                isComplete: providers.isModelCatalogReady
+            )
+        }
+        .onChange(of: providers.isModelCatalogReady) { isComplete in
+            store.updateModelCatalog(
+                providers.allModelIDs,
+                isComplete: isComplete
+            )
         }
         .onChange(of: tooling.skills) { skills in
             store.refreshCommandsWithToolingSkills(skills)

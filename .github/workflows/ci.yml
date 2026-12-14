@@ -19,12 +19,12 @@ concurrency:
 
 jobs:
   build-and-test:
-    # A small matrix so a change that only breaks on a newer/older toolchain is
-    # caught before release (the release itself targets macos-14).
+    # GitHub-hosted macos-14 arm64 runners are no longer available for this
+    # repository; keep CI and release on the supported macos-15 image.
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +42,7 @@ jobs:
   # reports drift but never blocks a merge (continue-on-error). Flip it to
   # blocking once the tree has been reformatted in a dedicated change.
   swift-format:
-    runs-on: macos-14
+    runs-on: macos-15
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
