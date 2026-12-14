@@ -710,6 +710,8 @@ struct ChatView: View {
                 suppressInlineReasoning: row.thinking != nil,
                 groupedTools: row.tools?.anchorID == row.message.id ? row.tools?.parts : nil,
                 suppressInlineTools: row.tools != nil,
+                showFooter: row.showRunFooter,
+                forceRenderForRunFooter: row.showRunFooter,
                 isLastMessage: row.message.id == store.messages.last?.id,
                 isTurnStart: row.isTurnStart,
                 // Passed as props (not read off the store/providers environment)

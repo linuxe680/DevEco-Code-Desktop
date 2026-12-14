@@ -460,6 +460,7 @@
 "Language" = "界面语言";
 "Takes effect after relaunch." = "更改将在重启应用后生效。";
 "Output %@" = "输出 %@";
+"Generated %@" = "生成 %@";
 "Input %@" = "本次输入 %@";
 "Cached %@" = "缓存 %@";
 

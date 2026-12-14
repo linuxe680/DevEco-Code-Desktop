@@ -20,6 +20,9 @@ struct MessageRow {
     let message: MessageRecord
     var thinking: ThinkingGroup?
     var tools: ToolRunGroup?
+    /// One footer per assistant run, drawn only on the final message so
+    /// intermediate model steps do not leave time/token-only lines.
+    var showRunFooter: Bool = false
     let isDateDivider: Bool
     let modelChangeNotice: String?
     /// The server records an automatic/manual context compaction as a bare
@@ -40,6 +43,7 @@ struct MessageRow {
 private struct RowDecoration {
     var thinking: ThinkingGroup?
     var tools: ToolRunGroup?
+    var showRunFooter = false
     var isDateDivider = false
     var modelChangeNotice: String?
     var isCompaction = false
@@ -87,6 +91,7 @@ final class TranscriptRowCache {
 
     private var checkpoint = FoldState()
     private var checkpointSignature: UInt64 = 0
+    private var checkpointLastRole: String?
 
     /// Per-message fingerprint cache. `prefixMarkers`/`prefixValues` mirror
     /// the sealed prefix positionally; the dictionary additionally remembers
@@ -144,7 +149,20 @@ final class TranscriptRowCache {
             return memoRows
         }
 
-        let state = decoratedState(for: messages)
+        var state = decoratedState(for: messages)
+        for index in state.decorations.indices {
+            state.decorations[index].showRunFooter = false
+        }
+        var runTail: Int?
+        for (index, message) in messages.enumerated() where decorations {
+            if message.info.role == "assistant" {
+                runTail = index
+            } else if runTail != nil {
+                state.decorations[runTail!].showRunFooter = true
+                runTail = nil
+            }
+        }
+        if let runTail { state.decorations[runTail].showRunFooter = true }
         let rows = assemble(messages, state)
         memoRevision = revision
         memoCount = messages.count
@@ -164,9 +182,11 @@ final class TranscriptRowCache {
             for index in 0..<sealedCount { fold(messages[index], into: &state) }
             checkpoint = state
             checkpointSignature = signature
+            checkpointLastRole = state.lastRole
         }
 
         var tail = checkpoint
+        tail.lastRole = checkpointLastRole
         for index in sealedCount..<messages.count { fold(messages[index], into: &tail) }
         closeRuns(&tail)
         return tail
@@ -231,6 +251,7 @@ final class TranscriptRowCache {
                 message: messages[index],
                 thinking: decoration.thinking,
                 tools: decoration.tools,
+                showRunFooter: decoration.showRunFooter,
                 isDateDivider: decoration.isDateDivider,
                 modelChangeNotice: decoration.modelChangeNotice,
                 isCompaction: decoration.isCompaction,
@@ -461,6 +482,7 @@ final class TranscriptRowCache {
         state.tool?.memberIDs.append(message.id)
         state.tool?.rowIndices.append(rowIndex)
         state.tool?.parts.append(contentsOf: message.parts.filter { $0.type == "tool" })
+
     }
 
     private func closeRuns(_ state: inout FoldState) {

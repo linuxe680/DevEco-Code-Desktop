@@ -796,7 +796,7 @@ struct ToolCardView: View, Equatable {
         if part.tool == "question", let input = state?.input, let questions = toolQuestions(input), let first = questions.first {
             return first.question
         }
-        if let title = state?.title, !title.isEmpty { return title }
+        if let title = prettyToolTitle(state?.title), !title.isEmpty { return title }
         if let summary = state?.summary, !summary.isEmpty { return summary }
         if let error = state?.error, !error.isEmpty { return error }
         return toolName

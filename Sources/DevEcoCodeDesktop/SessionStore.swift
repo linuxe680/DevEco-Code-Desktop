@@ -1082,6 +1082,10 @@ final class SessionStore: ObservableObject {
     /// removed; sends must fall back instead of failing with a provider error.
     var availableModels: Set<String> = []
     private var autoTitleInFlight = Set<String>()
+    private var generatedTitleInFlight: Set<String> = []
+    private var generatedTitleIDsBySession: [String: String] = [:]
+    private var asideTextByID: [String: String] = [:]
+    private var generatedTitleRequestsByAsideID: [String: String] = [:]
     private var clientAutoTitlesBySession = AppSettings.clientAutoTitles
     private var manuallyRenamedSessionIDs = Set(AppSettings.manuallyRenamedSessionIDs)
     /// Last sent prompt per session, for exact-context retry after an error.
@@ -1451,6 +1455,10 @@ final class SessionStore: ObservableObject {
         productAgreement = nil
         isAcceptingConsent = false
         autoTitleInFlight.removeAll()
+        generatedTitleInFlight.removeAll()
+        generatedTitleIDsBySession.removeAll()
+        asideTextByID.removeAll()
+        generatedTitleRequestsByAsideID.removeAll()
         clientAutoTitlesBySession = AppSettings.clientAutoTitles
         manuallyRenamedSessionIDs = Set(AppSettings.manuallyRenamedSessionIDs)
         workPanelOpenBySession = [:]
@@ -1538,6 +1546,13 @@ final class SessionStore: ObservableObject {
             guard generation == refreshGeneration, api === self.api else { return }
             let previousIDs = Set(sessions.map(\.id))
             sessions = fetched.filter { !isDeleted($0.id) }
+            var changedClientTitles = false
+            for index in sessions.indices where !isPlaceholderTitle(sessions[index].title) {
+                if clientAutoTitlesBySession.removeValue(forKey: sessions[index].id) != nil {
+                    changedClientTitles = true
+                }
+            }
+            if changedClientTitles { AppSettings.clientAutoTitles = clientAutoTitlesBySession }
             reconcileClientTitles()
             let ids = Set(sessions.map(\.id))
             // The session came back (restore, slow snapshot): the placeholder
@@ -1754,7 +1769,8 @@ final class SessionStore: ObservableObject {
         for index in sessions.indices {
             let id = sessions[index].id
             guard let promptTitle = clientAutoTitlesBySession[id],
-                  !manuallyRenamedSessionIDs.contains(id) else { continue }
+                  !manuallyRenamedSessionIDs.contains(id),
+                  isPlaceholderTitle(sessions[index].title) else { continue }
             if sessions[index].title != promptTitle {
                 sessions[index].title = promptTitle
                 changed = true
@@ -2991,12 +3007,7 @@ final class SessionStore: ObservableObject {
     }
 
     private func isPlaceholderTitle(_ title: String?) -> Bool {
-        let value = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return value.isEmpty
-            || value == "new session"
-            || value == "untitled session"
-            || value == NSLocalizedString("New session", comment: "").lowercased()
-            || value == NSLocalizedString("Untitled session", comment: "").lowercased()
+        Session.displayTitleIsPlaceholder(title)
     }
 
     func titleSeed(from text: String) -> String? {
@@ -3050,6 +3061,92 @@ final class SessionStore: ObservableObject {
             await rename(session, to: title, isAutomatic: true)
             autoTitleInFlight.remove(session.id)
         }
+    }
+
+    func applyAutoTitleForTesting(_ title: String, to session: Session) {
+        applyAutoTitle(title, to: session)
+    }
+
+    /// Codex-style automatic naming: after the first turn finishes, ask the
+    /// model for a short title using `btw`, a tool-less side completion that
+    /// does not enter the transcript or change the session status.
+    private func generateTitleIfNeeded(sessionID: String) {
+        guard let api,
+              !isDeleted(sessionID),
+              sessions.contains(where: { $0.id == sessionID }),
+              !manuallyRenamedSessionIDs.contains(sessionID),
+              !generatedTitleInFlight.contains(where: { generatedTitleIDsBySession[$0] == sessionID }),
+              let prompt = lastSentPromptBySession[sessionID]?.text,
+              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let transcript = messagesCacheBySession[sessionID] ?? (sessionID == selectedSessionID ? messages : [])
+        let answer = transcript
+            .filter { $0.info.role == "assistant" }
+            .flatMap(\.parts)
+            .filter { $0.type == "text" && !$0.isInjected }
+            .compactMap(\.text)
+            .joined(separator: "\n")
+        let context = String(prompt.prefix(600)) + "\n\n" + String(answer.prefix(600))
+        let request = SessionAsideRequest(
+            asideID: "title_\(sessionID)_\(UUID().uuidString)",
+            text: "请为下面的会话生成一个简短中文标题：只输出标题本身，不超过 12 个汉字，不要解释、不要引号、不要使用「标题：」。\n\n\(context)"
+        )
+        generatedTitleInFlight.insert(request.asideID)
+        generatedTitleIDsBySession[request.asideID] = sessionID
+        generatedTitleRequestsByAsideID[request.asideID] = "标题："
+        asideTextByID[request.asideID] = ""
+        let generation = connectionGeneration
+        Task {
+            do {
+                let _: SessionAsideAck = try await api.post(
+                    "session/\(sessionID)/btw",
+                    body: try request.jsonData()
+                )
+                guard generation == connectionGeneration, api === self.api else { return }
+            } catch {
+                guard generation == connectionGeneration, api === self.api else { return }
+                generatedTitleInFlight.remove(request.asideID)
+                generatedTitleIDsBySession.removeValue(forKey: request.asideID)
+                generatedTitleRequestsByAsideID.removeValue(forKey: request.asideID)
+                asideTextByID.removeValue(forKey: request.asideID)
+            }
+        }
+    }
+
+    private func normalizedGeneratedTitle(_ raw: String) -> String? {
+        var title = raw
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["标题：", "标题:", "Title:", "title:"] {
+            if title.hasPrefix(prefix) {
+                title = String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let quoteScalars: Set<Unicode.Scalar> = ["\"", "'", "“", "”", "‘", "’", "`", "*", "_", "#"]
+        title = String(String.UnicodeScalarView(title.unicodeScalars.drop(while: { quoteScalars.contains($0) })))
+        let trailingDropped = String.UnicodeScalarView(title.unicodeScalars.reversed().drop(while: { quoteScalars.contains($0) }).reversed())
+        title = String(trailingDropped).trimmingCharacters(in: .whitespacesAndNewlines)
+        let characters = Array(title)
+        guard !characters.isEmpty else { return nil }
+        return characters.count > 24 ? String(characters.prefix(24)) + "…" : String(characters)
+    }
+
+    func normalizedGeneratedTitleForTesting(_ raw: String) -> String? {
+        normalizedGeneratedTitle(raw)
+    }
+
+    private func applyGeneratedTitle(_ title: String, to sessionID: String) async {
+        guard let session = sessions.first(where: { $0.id == sessionID }),
+              !manuallyRenamedSessionIDs.contains(sessionID) else { return }
+        await rename(session, to: title, isAutomatic: true)
+    }
+
+    struct SessionAsideRequest: Encodable {
+        let asideID: String
+        let text: String
+    }
+
+    struct SessionAsideAck: Decodable {
+        let asideID: String?
     }
 
     /// File search for @-mentions (paths relative to the project root).
@@ -3181,7 +3278,16 @@ final class SessionStore: ObservableObject {
         guard let api else { return }
         let generation = connectionGeneration
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != session.title else { return }
+        guard !trimmed.isEmpty else { return }
+        // `applyAutoTitle` installs the optimistic title locally before this
+        // task starts. Comparing against the caller's stale `session.title`
+        // made the automatic PATCH early-return in that exact case, leaving
+        // the server title as "New session"/"新建会话" forever. Manual renames
+        // still skip a no-op against the current local title.
+        if !isAutomatic,
+           sessions.first(where: { $0.id == session.id })?.title == trimmed {
+            return
+        }
         if !isAutomatic {
             manuallyRenamedSessionIDs.insert(session.id)
             clientAutoTitlesBySession.removeValue(forKey: session.id)
@@ -3365,6 +3471,12 @@ final class SessionStore: ObservableObject {
         // A rename in flight is keyed by session; the task removes it again
         // when it finishes, so dropping it here only unblocks a recreated row.
         autoTitleInFlight.remove(id)
+        generatedTitleIDsBySession.filter { $0.value == id }.keys.forEach {
+            generatedTitleInFlight.remove($0)
+            generatedTitleRequestsByAsideID.removeValue(forKey: $0)
+            asideTextByID.removeValue(forKey: $0)
+        }
+        generatedTitleIDsBySession = generatedTitleIDsBySession.filter { $0.value != id }
     }
 
     /// Drops run state for a session the server no longer lists. Unlike
@@ -3967,6 +4079,35 @@ final class SessionStore: ObservableObject {
     /// Routes one server event. Internal so tests can drive the pipeline.
     func handle(_ event: DevEvent) {
         Performance.signposter.emitEvent("SSE.frame.handled", "type=\(event.type)")
+        switch event.type {
+        case "btw.delta":
+            if let asideID = event.property("asideID"),
+               let delta = event.property("text"),
+               generatedTitleInFlight.contains(asideID) {
+                asideTextByID[asideID, default: ""].append(delta)
+            }
+            return
+        case "btw.complete":
+            guard let asideID = event.property("asideID"),
+                  generatedTitleInFlight.remove(asideID) != nil,
+                  let sessionID = generatedTitleIDsBySession.removeValue(forKey: asideID),
+                  !isDeleted(sessionID) else { return }
+            let prompt = generatedTitleRequestsByAsideID.removeValue(forKey: asideID) ?? ""
+            let title = normalizedGeneratedTitle(prompt + (asideTextByID.removeValue(forKey: asideID) ?? ""))
+            guard let title else { return }
+            Task { await applyGeneratedTitle(title, to: sessionID) }
+            return
+        case "btw.error":
+            if let asideID = event.property("asideID") {
+                generatedTitleInFlight.remove(asideID)
+                generatedTitleIDsBySession.removeValue(forKey: asideID)
+                generatedTitleRequestsByAsideID.removeValue(forKey: asideID)
+                asideTextByID.removeValue(forKey: asideID)
+            }
+            return
+        default:
+            break
+        }
         // A session deleted locally may still have events in flight (its run
         // was active, or another client deleted it). Replaying them would
         // recreate per-session state — unread badges, completion
@@ -4000,8 +4141,14 @@ final class SessionStore: ObservableObject {
             guard let info = event.object("info"), let session: Session = decode(.object(info)) else { return }
             var incoming = session
             if let promptTitle = clientAutoTitlesBySession[session.id],
-               !manuallyRenamedSessionIDs.contains(session.id) {
+               !manuallyRenamedSessionIDs.contains(session.id),
+               isPlaceholderTitle(session.title) {
                 incoming.title = promptTitle
+            } else if clientAutoTitlesBySession[session.id] != nil,
+                      !manuallyRenamedSessionIDs.contains(session.id),
+                      !isPlaceholderTitle(session.title) {
+                clientAutoTitlesBySession.removeValue(forKey: session.id)
+                AppSettings.clientAutoTitles = clientAutoTitlesBySession
             }
             guard let local = sessions.first(where: { $0.id == session.id }) else {
                 upsert(incoming)
@@ -4055,6 +4202,7 @@ final class SessionStore: ObservableObject {
             if wasGenerating {
                 notifyCompletion(sessionID: sessionID)
             }
+            generateTitleIfNeeded(sessionID: sessionID)
             // 后台会话的 SSE 增量被 upsert/append 的 selectedSessionID 守卫
             // 丢弃；空闲时抓一次快照存入缓存，切回时立即可见完整转写。
             if sessionID != selectedSessionID {

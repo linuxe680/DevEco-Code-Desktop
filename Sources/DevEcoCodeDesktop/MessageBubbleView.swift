@@ -11,6 +11,13 @@ struct MessageBubble: View, Equatable {
     var suppressInlineReasoning: Bool = false
     var groupedTools: [Part]? = nil
     var suppressInlineTools: Bool = false
+    /// A run's final user-facing answer owns the footer. Intermediate model
+    /// steps only contribute thinking/tools to the anchor and must not draw
+    /// their own "time · duration · token" row.
+    var showFooter: Bool = true
+    /// An assistant row whose prose/reasoning/tools were all merged into the
+    /// run's anchor still needs to exist when it owns the run footer.
+    var forceRenderForRunFooter: Bool = false
     var isLastMessage: Bool = false
     /// First assistant row of a run — draws the avatar + name header.
     var isTurnStart: Bool = false
@@ -46,6 +53,8 @@ struct MessageBubble: View, Equatable {
             && lhs.suppressInlineReasoning == rhs.suppressInlineReasoning
             && lhs.groupedTools == rhs.groupedTools
             && lhs.suppressInlineTools == rhs.suppressInlineTools
+            && lhs.showFooter == rhs.showFooter
+            && lhs.forceRenderForRunFooter == rhs.forceRenderForRunFooter
             && lhs.isLastMessage == rhs.isLastMessage
             && lhs.isTurnStart == rhs.isTurnStart
             && lhs.isSending == rhs.isSending
@@ -151,12 +160,20 @@ struct MessageBubble: View, Equatable {
     /// (`compaction`, `debug-state`) and injected context are false, so they
     /// no longer render as an empty bubble with just a timestamp.
     private var hasRenderableContent: Bool {
-        Self.shouldRender(
+        forceRenderForRunFooter || Self.shouldRender(
             in: message,
             aggregatedThinking: aggregatedThinking,
             groupedTools: groupedTools,
+            suppressesInlineReasoning: suppressInlineReasoning,
             suppressesInlineTools: suppressInlineTools
         )
+    }
+
+    /// The bubble needs no footer of its own when all of its content is drawn
+    /// by the run's anchor (aggregated thinking/tool cards). Intermediate
+    /// steps keep their usage data; the run footer consumes it once.
+    private var hasFooterContent: Bool {
+        showFooter
     }
 
     /// Whether the transcript has anything to draw for this message.
@@ -169,6 +186,7 @@ struct MessageBubble: View, Equatable {
         in message: MessageRecord,
         aggregatedThinking: String? = nil,
         groupedTools: [Part]? = nil,
+        suppressesInlineReasoning: Bool = false,
         suppressesInlineTools: Bool = false
     ) -> Bool {
         let isUser = message.info.role == "user"
@@ -185,14 +203,18 @@ struct MessageBubble: View, Equatable {
         let hasInlineTool = !suppressesInlineTools && message.parts.contains {
             !$0.isInjected && $0.type == "tool"
         }
-        // `step`/`subtask`/`task` are always drawn inline as trace cards.
-        let hasTrace = message.parts.contains {
-            !$0.isInjected && ["step", "subtask", "task"].contains($0.type)
+        // `step`/`subtask`/`task` are trace cards, but `step-start` and
+        // `step-finish` are bookkeeping markers around a tool call. Treating
+        // every `step*` part as visible left one footer-only row per tool
+        // round, which showed up as repeated "time · duration · token" lines
+        // and large vertical gaps below a grouped tool run.
+        let hasTrace = message.parts.contains { part in
+            !part.isInjected && ["step", "subtask", "task"].contains(part.type)
         }
-        // Reasoning parts are drawn as a collapsed thinking card even when
-        // decorations are suppressed (search mode). Counting them here avoids
-        // a ghost row for a message that matched only on reasoning text.
-        let hasReasoning = message.parts.contains {
+        // A reasoning part in a grouped member is drawn once by the anchor's
+        // ThinkingPanel. Counting the hidden copy here made those members
+        // render as empty rows carrying only their own footer.
+        let hasInlineReasoning = !suppressesInlineReasoning && message.parts.contains {
             !$0.isInjected && $0.type == "reasoning" && ($0.text?.isEmpty == false)
         }
         return hasText
@@ -200,7 +222,7 @@ struct MessageBubble: View, Equatable {
             || groupedTools?.isEmpty == false
             || hasInlineTool
             || hasTrace
-            || hasReasoning
+            || hasInlineReasoning
             // A file part is visible even when the server omits `filename`
             // (some pasted images arrive without one). Requiring a name hid
             // the whole user message, chip included.
@@ -208,11 +230,17 @@ struct MessageBubble: View, Equatable {
     }
 
     private var usageCapsuleLabel: String? {
-        guard let tokens = message.info.tokens else { return nil }
-        let total = (tokens.input ?? 0) + (tokens.cache?.read ?? 0)
-            + (tokens.output ?? 0) + (tokens.reasoning ?? 0)
-        guard total > 0 else { return nil }
-        return compactTokenCount(total)
+        // Footer-only updates carry usage in `info` but no visible part. They
+        // previously rendered as a lone "time · duration · token" row below a
+        // tool run. The real reply owns the same usage capsule, so suppress
+        // this ghost row and let `shouldRender` keep the transcript clean.
+        guard let tokens = message.info.tokens, hasRenderableContent else { return nil }
+        // Codex's footer reports generated tokens, not the whole request
+        // context. Counting cached context here made every reply show ~33k
+        // tokens with an arrow and obscured the small generated count.
+        let generated = (tokens.output ?? 0) + (tokens.reasoning ?? 0)
+        guard generated > 0 else { return nil }
+        return compactTokenCount(generated)
     }
 
     private var microSize: CGFloat {
@@ -232,12 +260,9 @@ struct MessageBubble: View, Equatable {
         }
 
         if let tokens = info.tokens {
-            // Harness semantics: input = uncached input of this request,
-            // cache.read = context served from cache, output/reasoning =
-            // tokens generated for this reply.
             let generated = (tokens.output ?? 0) + (tokens.reasoning ?? 0)
             if generated > 0 {
-                pieces.append(String(format: NSLocalizedString("Output %@", comment: "per-message tokens"), compactTokenCount(generated)))
+                pieces.append(String(format: NSLocalizedString("Generated %@", comment: "per-message generated tokens"), compactTokenCount(generated)))
             }
             if let input = tokens.input, input > 0 {
                 pieces.append(String(format: NSLocalizedString("Input %@", comment: "per-message uncached tokens"), compactTokenCount(input)))
@@ -420,7 +445,7 @@ struct MessageBubble: View, Equatable {
                     )
                 }
 
-                if renderable {
+                if hasFooterContent {
                     HStack(spacing: 6) {
                         if let time = message.info.createdDate {
                             Text(messageTimeLabel(time))
@@ -434,7 +459,10 @@ struct MessageBubble: View, Equatable {
                                 .foregroundStyle(.tertiary)
                                 .monospacedDigit()
                         }
-                        if let label = usageCapsuleLabel, let metadata = assistantFooterMetadata {
+                        // Only paint the generated-token capsule when this
+                        // row actually has prose/reasoning/tools. A bare
+                        // bookkeeping row should not look like a reply.
+                        if renderable, let label = usageCapsuleLabel, let metadata = assistantFooterMetadata {
                             Text(label)
                                 .font(.system(size: microSize, weight: .medium))
                                 .foregroundStyle(.secondary)

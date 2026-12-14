@@ -27,6 +27,7 @@ final class TranscriptRowsTests: XCTestCase {
         var toolAnchor: String?
         var toolMembers: [String] = []
         var toolParts: [Part] = []
+        var runFooterIDs: [String] = []
         func flushTools() {
             defer {
                 toolAnchor = nil
@@ -38,12 +39,20 @@ final class TranscriptRowsTests: XCTestCase {
             for id in toolMembers { toolRuns[id] = group }
         }
 
+        func flushFooter(_ tail: String?) {
+            if let tail { runFooterIDs.append(tail) }
+        }
+
+        var assistantTail: String?
         for message in messages {
             guard message.info.role == "assistant" else {
                 flushThinking()
                 flushTools()
+                flushFooter(assistantTail)
+                assistantTail = nil
                 continue
             }
+            assistantTail = message.id
             if anchorID == nil { anchorID = message.id }
             memberIDs.append(message.id)
             for part in message.parts where part.type == "reasoning" {
@@ -57,6 +66,8 @@ final class TranscriptRowsTests: XCTestCase {
         }
         flushThinking()
         flushTools()
+        flushFooter(assistantTail)
+        let footerIDs = Set(runFooterIDs)
 
         var lastDay: Date?
         return messages.map { message in
@@ -71,6 +82,7 @@ final class TranscriptRowsTests: XCTestCase {
                 message: message,
                 thinking: thinking[message.id],
                 tools: toolRuns[message.id],
+                showRunFooter: footerIDs.contains(message.id),
                 isDateDivider: showDay,
                 modelChangeNotice: notice
             )
@@ -90,6 +102,7 @@ final class TranscriptRowsTests: XCTestCase {
             XCTAssertEqual(lhs.thinking?.text, rhs.thinking?.text, file: file, line: line)
             XCTAssertEqual(lhs.tools?.anchorID, rhs.tools?.anchorID, file: file, line: line)
             XCTAssertEqual(lhs.tools?.parts.map(\.id), rhs.tools?.parts.map(\.id), file: file, line: line)
+            XCTAssertEqual(lhs.showRunFooter, rhs.showRunFooter, file: file, line: line)
         }
     }
 
@@ -155,6 +168,22 @@ final class TranscriptRowsTests: XCTestCase {
             user("u1", "go"),
             assistant("a1", tools: ["read"]),
         ])
+    }
+
+    func testOnlyOneFooterPerAssistantRun() {
+        let messages = [
+            user("u1", "go"),
+            assistant("a1", reasoning: ["one"], tools: ["read"]),
+            assistant("a2", reasoning: ["two"], tools: ["glob"]),
+            assistant("a3", reasoning: ["three"], tools: ["bash"]),
+            assistant("a4", text: "done"),
+            user("u2", "again"),
+            assistant("a5", tools: ["write"], text: "next"),
+        ]
+        let rows = TranscriptRowCache().rows(for: messages, revision: 0)
+        let footerIDs = rows.filter(\.showRunFooter).map(\.message.id)
+        XCTAssertEqual(footerIDs, ["a4", "a5"])
+        assertEquivalent(messages)
     }
 
     func testDayDividers() {

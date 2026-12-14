@@ -39,7 +39,7 @@ final class PolishFixTests: XCTestCase {
         return try JSONDecoder.deveco.decode(DevEvent.self, from: Data(json.utf8))
     }
 
-    func testClientPromptTitleSurvivesServerSnapshot() throws {
+    func testServerAutoTitleReplacesClientPromptTitle() throws {
         let store = SessionStore()
         store.sessions = [makeSession(id: "ses_title_1", title: "检查核心逻辑")]
         store.connect(baseURL: URL(string: "http://127.0.0.1:4099")!)
@@ -47,7 +47,8 @@ final class PolishFixTests: XCTestCase {
 
         store.handle(try sessionEvent(id: "ses_title_1", title: "ChatView SessionStore"))
 
-        XCTAssertEqual(store.session(for: "ses_title_1")?.title, "检查核心逻辑")
+        XCTAssertEqual(store.session(for: "ses_title_1")?.title, "ChatView SessionStore")
+        XCTAssertNil(AppSettings.clientAutoTitles["ses_title_1"])
     }
 
     func testClientPromptTitleSurvivesSSEPlaceholder() throws {
@@ -117,6 +118,52 @@ final class PolishFixTests: XCTestCase {
         store.draft = "hello"
 
         XCTAssertFalse(store.canReuseBlankSessionForNewConversation())
+    }
+
+    func testAutoTitleTreatsChinesePlaceholderTitleAsRenamable() throws {
+        let store = SessionStore()
+        store.sessions = [makeSession(id: "ses_autoname", title: "新建会话")]
+        store.selectedSessionID = "ses_autoname"
+        let session = store.session(for: "ses_autoname")!
+        store.applyAutoTitleForTesting("帮我查一下网页", to: session)
+
+        XCTAssertEqual(store.session(for: "ses_autoname")?.title, "帮我查一下网页")
+        XCTAssertEqual(AppSettings.clientAutoTitles["ses_autoname"], "帮我查一下网页")
+    }
+
+    func testGeneratedTitleCollectsBtwDeltaAndAppliesShortTitle() throws {
+        let store = SessionStore()
+        let session = makeSession(id: "ses_generated", title: "首条提问")
+        store.sessions = [session]
+        store.setClientTitle("首条提问", for: session.id)
+        _ = SessionStore.SessionAsideRequest(
+            asideID: "aside_1",
+            text: "test"
+        )
+        store.handle(try DevEvent(
+            id: "evt_start",
+            type: "btw.delta",
+            properties: .object([
+                "asideID": .string("aside_1"),
+                "sessionID": .string(session.id),
+                "text": .string("缓存"),
+            ])
+        ))
+        store.handle(try DevEvent(
+            id: "evt_delta",
+            type: "btw.delta",
+            properties: .object([
+                "asideID": .string("aside_1"),
+                "text": .string("回滚测试"),
+            ])
+        ))
+        store.handle(try DevEvent(
+            id: "evt_done",
+            type: "btw.complete",
+            properties: .object(["asideID": .string("aside_1")])
+        ))
+        let title = store.normalizedGeneratedTitleForTesting("  标题：\n\"缓存回滚测试\"  ")
+        XCTAssertEqual(title, "缓存回滚测试")
     }
 
     func testComposerPlaceholderDoesNotBecomeDraft() {

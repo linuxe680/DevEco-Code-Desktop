@@ -569,6 +569,28 @@ func prettyModelName(_ name: String) -> String {
     return "\(base) \(suffix.hasPrefix("·") ? suffix : "· \(suffix)")"
 }
 
+/// Short, readable label for tool titles that carry a full URL plus MIME
+/// suffix. Codex shows target host/path, not the entire fetch response
+/// metadata string; a full URL crowds out the actual tool name on one line.
+func prettyToolTitle(_ raw: String?) -> String? {
+    guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.contains("://"),
+          let metadataStart = trimmed.range(of: " (text/"),
+          let url = URL(string: String(trimmed[..<metadataStart.lowerBound])),
+          let host = url.host, !host.isEmpty else { return trimmed }
+    var path = url.path
+    if path == "/" { path = "" }
+    let query = url.query.map { "?" + $0 } ?? ""
+    let tail = path + query
+    if tail.isEmpty { return host }
+    if tail.count > 42 {
+        let suffix = String(tail.suffix(39))
+        return host + "/…" + suffix
+    }
+    return host + tail
+}
+
 /// Agent todo list item (GET /session/{id}/todo and the todo.updated event).
 struct TodoItem: Codable, Identifiable, Equatable {
     let content: String
@@ -1212,6 +1234,12 @@ struct DevEvent: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case id, type, properties
+    }
+
+    init(id: String?, type: String, properties: JSONValue?) {
+        self.id = id
+        self.type = type
+        self.properties = properties
     }
 
     func property(_ key: String) -> String? {

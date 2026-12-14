@@ -817,6 +817,59 @@ extension ModelTests {
         )
     }
 
+    func testGroupedStepBookkeepingMemberIsNotRenderable() throws {
+        let json = #"""
+        [{"info":{"id":"msg_step","role":"assistant","tokens":{"output":100}},"parts":[
+          {"id":"p_start","type":"step-start"},
+          {"id":"p_finish","type":"step-finish"}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        XCTAssertFalse(
+            MessageBubble.shouldRender(
+                in: messages[0],
+                groupedTools: nil,
+                suppressesInlineReasoning: true,
+                suppressesInlineTools: true
+            )
+        )
+    }
+
+    func testGroupedReasoningMemberIsNotRenderableWithoutAggregatedThinking() throws {
+        let json = #"""
+        [{"info":{"id":"msg_reasoning","role":"assistant","tokens":{"output":100}},"parts":[
+          {"id":"p_reason","type":"reasoning","text":"hidden in anchor"},
+          {"id":"p_finish","type":"step-finish"}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        XCTAssertFalse(
+            MessageBubble.shouldRender(
+                in: messages[0],
+                groupedTools: nil,
+                suppressesInlineReasoning: true,
+                suppressesInlineTools: true
+            )
+        )
+    }
+
+    func testReasoningWithoutGroupRemainsRenderable() throws {
+        let json = #"""
+        [{"info":{"id":"msg_reasoning_standalone","role":"assistant"},"parts":[
+          {"id":"p_reason","type":"reasoning","text":"visible inline"}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        XCTAssertTrue(
+            MessageBubble.shouldRender(
+                in: messages[0],
+                groupedTools: nil,
+                suppressesInlineReasoning: false,
+                suppressesInlineTools: false
+            )
+        )
+    }
+
     func testBookkeepingOnlyMessageIsNotRenderable() throws {
         let json = #"""
         [{"info":{"id":"msg_book","role":"user"},"parts":[
@@ -829,6 +882,26 @@ extension ModelTests {
         let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
         XCTAssertFalse(MessageBubble.shouldRender(in: messages[0]))
         XCTAssertFalse(MessageBubble.shouldRender(in: messages[1]))
+    }
+
+    func testFooterOnlyAssistantMessageIsNotRenderable() throws {
+        let json = #"""
+        [{"info":{"id":"msg_usage","role":"assistant","tokens":{"input":100,"output":50,"reasoning":10}},"parts":[
+          {"id":"p_start","type":"step-start"},
+          {"id":"p_finish","type":"step-finish"}
+        ]}]
+        """#
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: Data(json.utf8))
+        XCTAssertFalse(MessageBubble.shouldRender(in: messages[0]))
+    }
+
+    func testPrettyToolTitleShortensFetchMetadata() {
+        XCTAssertEqual(
+            prettyToolTitle("https://www.bing.com/search?q=DevEco+Code (text/html; charset=utf-8)"),
+            "www.bing.com/search?q=DevEco+Code"
+        )
+        XCTAssertEqual(prettyToolTitle("普通标题"), "普通标题")
+        XCTAssertNil(prettyToolTitle(nil))
     }
 
     func testNoticeOnlyAssistantMessageIsNotRenderable() {
