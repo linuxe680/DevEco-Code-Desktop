@@ -118,6 +118,46 @@ final class ContinuityFixTests: XCTestCase {
         XCTAssertEqual(store.draftToken, oldToken)
     }
 
+    func testSessionNextTextDeltaStreamsIntoTranscript() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_next_text"
+        let started = try JSONDecoder.deveco.decode(
+            DevEvent.self,
+            from: Data(#"{"id":"evt_1","type":"session.next.text.started","properties":{"timestamp":1,"sessionID":"ses_next_text","assistantMessageID":"msg_next","textID":"txt_next"}}"#.utf8)
+        )
+        let delta = try JSONDecoder.deveco.decode(
+            DevEvent.self,
+            from: Data(#"{"id":"evt_2","type":"session.next.text.delta","properties":{"timestamp":2,"sessionID":"ses_next_text","assistantMessageID":"msg_next","textID":"txt_next","delta":"新版流式"}}"#.utf8)
+        )
+
+        store.handle(started)
+        store.handle(delta)
+        store.flushDeltasForTesting()
+
+        XCTAssertEqual(store.messages.first?.parts.first?.type, "text")
+        XCTAssertEqual(store.messages.first?.parts.first?.text, "新版流式")
+    }
+
+    func testSessionNextReasoningEndedReplacesBufferedDelta() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_next_reasoning"
+        let delta = try JSONDecoder.deveco.decode(
+            DevEvent.self,
+            from: Data(#"{"id":"evt_1","type":"session.next.reasoning.delta","properties":{"timestamp":1,"sessionID":"ses_next_reasoning","assistantMessageID":"msg_reason","reasoningID":"rsn_next","delta":"临时"}}"#.utf8)
+        )
+        let ended = try JSONDecoder.deveco.decode(
+            DevEvent.self,
+            from: Data(#"{"id":"evt_2","type":"session.next.reasoning.ended","properties":{"timestamp":2,"sessionID":"ses_next_reasoning","assistantMessageID":"msg_reason","reasoningID":"rsn_next","text":"最终推理"}}"#.utf8)
+        )
+
+        store.handle(delta)
+        store.handle(ended)
+        store.flushDeltasForTesting()
+
+        XCTAssertEqual(store.messages.first?.parts.first?.type, "reasoning")
+        XCTAssertEqual(store.messages.first?.parts.first?.text, "最终推理")
+    }
+
     func testPromptHistoryCanBeDisabled() {
         AppSettings.savePromptHistory = false
         let before = AppSettings.promptHistory

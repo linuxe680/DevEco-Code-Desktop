@@ -140,7 +140,7 @@ final class PolishFixTests: XCTestCase {
             asideID: "aside_1",
             text: "test"
         )
-        store.handle(try DevEvent(
+        store.handle(DevEvent(
             id: "evt_start",
             type: "btw.delta",
             properties: .object([

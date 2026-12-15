@@ -150,11 +150,28 @@ final class SessionStore: ObservableObject {
         return activeSessionIDs.contains(id) || abortingSessionIDs.contains(id)
     }
     var hasSendableComposerContent: Bool {
-        guard let id = selectedSessionID,
-              isConnected,
-              vanishedSelectedSessionID != id,
-              (!composer.hasSendableContent || !attachments.isEmpty) else { return false }
-        return true
+        Self.composerHasSendableContent(
+            hasText: composer.hasSendableContent,
+            hasAttachments: !attachments.isEmpty,
+            hasSelectedSession: selectedSessionID != nil,
+            isConnected: isConnected,
+            isVanished: selectedSessionID.map { vanishedSelectedSessionID == $0 } ?? false
+        )
+    }
+
+    /// Pure predicate backing the send button: sendable means a selected,
+    /// connected, live session plus either non-empty draft text or at least
+    /// one attachment. Extracted so the enablement logic is testable without
+    /// a live server.
+    nonisolated static func composerHasSendableContent(
+        hasText: Bool,
+        hasAttachments: Bool,
+        hasSelectedSession: Bool,
+        isConnected: Bool,
+        isVanished: Bool
+    ) -> Bool {
+        guard hasSelectedSession, isConnected, !isVanished else { return false }
+        return hasText || hasAttachments
     }
     @Published var errorMessage: String?
     /// Human-readable retry info from session.status (e.g. "attempt 2: rate limited").
@@ -4313,6 +4330,28 @@ final class SessionStore: ObservableObject {
             let field = event.property("field") ?? "text"
             guard field == "text" else { return }
             append(delta, to: partID, in: messageID, sessionID: sessionID)
+        case "session.next.text.started", "session.next.reasoning.started":
+            guard let sessionID = event.property("sessionID"),
+                  let messageID = event.property("assistantMessageID"),
+                  let partID = event.property("textID") ?? event.property("reasoningID") else { return }
+            let partType = event.type.hasPrefix("session.next.reasoning") ? "reasoning" : "text"
+            noteStreamActivity(for: sessionID)
+            upsert(Part(id: partID, type: partType, text: ""), messageID: messageID, in: sessionID)
+        case "session.next.text.delta", "session.next.reasoning.delta":
+            guard let sessionID = event.property("sessionID"),
+                  let messageID = event.property("assistantMessageID"),
+                  let partID = event.property("textID") ?? event.property("reasoningID"),
+                  let delta = event.property("delta") else { return }
+            append(delta, to: partID, in: messageID, sessionID: sessionID)
+        case "session.next.text.ended", "session.next.reasoning.ended":
+            guard let sessionID = event.property("sessionID"),
+                  let messageID = event.property("assistantMessageID"),
+                  let partID = event.property("textID") ?? event.property("reasoningID"),
+                  let text = event.property("text") else { return }
+            let partType = event.type.hasPrefix("session.next.reasoning") ? "reasoning" : "text"
+            noteStreamActivity(for: sessionID)
+            upsert(Part(id: partID, type: partType, text: text), messageID: messageID, in: sessionID)
+            clearPendingDeltas(for: DeltaKey(messageID: messageID, partID: partID))
         case "permission.asked", "permission.v2.asked":
             guard let properties = event.properties,
                   let request: PermissionRequest = decode(properties) else { return }
@@ -4649,6 +4688,11 @@ final class SessionStore: ObservableObject {
     private func clearPendingDeltas() {
         pendingDeltaByKey.removeAll()
         pendingDeltaAttemptsByKey.removeAll()
+    }
+
+    private func clearPendingDeltas(for key: DeltaKey) {
+        pendingDeltaByKey.removeValue(forKey: key)
+        pendingDeltaAttemptsByKey.removeValue(forKey: key)
     }
 
     /// The 30ms batching timer was meant to drain the tail of a stream; it
