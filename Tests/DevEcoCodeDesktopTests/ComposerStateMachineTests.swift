@@ -215,4 +215,38 @@ final class ComposerStateMachineTests: XCTestCase {
         XCTAssertEqual(AppSettings.rememberRecentSkill("commit"), ["commit", "review"])
         XCTAssertEqual(AppSettings.rememberRecentSkill("review"), ["review", "commit"])
     }
+
+    /// The send button must be enabled for draft text with no attachment, and
+    /// disabled when both are empty. A regression inverted the text branch and
+    /// disabled sending typed messages that had no attachment.
+    func testComposerSendableContentRequiresTextOrAttachment() {
+        func sendable(text: Bool, attachments: Bool) -> Bool {
+            SessionStore.composerHasSendableContent(
+                hasText: text,
+                hasAttachments: attachments,
+                hasSelectedSession: true,
+                isConnected: true,
+                isVanished: false
+            )
+        }
+        XCTAssertTrue(sendable(text: true, attachments: false), "typed text alone must be sendable")
+        XCTAssertTrue(sendable(text: false, attachments: true), "attachment alone must be sendable")
+        XCTAssertTrue(sendable(text: true, attachments: true))
+        XCTAssertFalse(sendable(text: false, attachments: false), "nothing to send")
+    }
+
+    func testComposerSendableContentRequiresLiveConnection() {
+        XCTAssertFalse(SessionStore.composerHasSendableContent(
+            hasText: true, hasAttachments: false,
+            hasSelectedSession: false, isConnected: true, isVanished: false
+        ))
+        XCTAssertFalse(SessionStore.composerHasSendableContent(
+            hasText: true, hasAttachments: false,
+            hasSelectedSession: true, isConnected: false, isVanished: false
+        ))
+        XCTAssertFalse(SessionStore.composerHasSendableContent(
+            hasText: true, hasAttachments: false,
+            hasSelectedSession: true, isConnected: true, isVanished: true
+        ))
+    }
 }
