@@ -1279,6 +1279,7 @@ final class SessionStore: ObservableObject {
 
     func connect(baseURL: URL) {
         if let api, api.baseURL == baseURL, eventStream.isConnected { return }
+        let serverChanged = api?.baseURL != baseURL
         // A pending reconnect from the previous server must not wake up later
         // and tear down this freshly connected stream.
         retryTask?.cancel()
@@ -1288,6 +1289,10 @@ final class SessionStore: ObservableObject {
         // snapshot belongs to the old server and must not replace this one.
         refreshGeneration &+= 1
         connectionGeneration &+= 1
+        // Switching to another server must drop per-process state (deleted
+        // tombstones, run markers, errors, diff/VCS data) just like
+        // `retryStreamConnection()` and `disconnect()`.
+        if serverChanged { clearStaleServerState() }
         api = APIClient(baseURL: baseURL)
         // A snapshot task from the previous server would otherwise be reused
         // by the next loadMessages() call (tasks are coalesced by session id)
@@ -1350,6 +1355,12 @@ final class SessionStore: ObservableObject {
         // self-heal never fires — the session stays "generating" forever.
         for id in rearmed where runStartedAtBySession[id] == nil {
             runStartedAtBySession[id] = .distantPast
+        }
+        // `clearStaleServerState()` cancelled every fallback poll task. Re-arm
+        // polling for the selected busy session or a later lost idle event can
+        // leave the transcript stuck in "generating" forever.
+        if let selected = selectedSessionID {
+            ensureFallbackPolling(for: selected)
         }
         messageLoadTasks.values.forEach { $0.cancel() }
         messageLoadTasks = [:]
@@ -1441,8 +1452,7 @@ final class SessionStore: ObservableObject {
         // The VCS working-tree listing belongs to the previous server/project
         // too. Leaving it behind paints the old server's status and diffs in the
         // new connection's VCS tab until the user re-selects a session.
-        vcsStatus = []
-        vcsDiffs = []
+        diffStore.clearAll()
     }
 
     /// `clearStaleServerState()` also drops tombstones, so a deleted session's
@@ -3666,13 +3676,28 @@ final class SessionStore: ObservableObject {
             }
             return AbortOutcome(isLatest: isLatest, latestClearsQueue: clearQueue)
         }
+        var abortFailed = false
         do {
             let _: EmptyResponse = try await api.post("session/\(id)/abort", body: nil)
         } catch {
             let kind = failureKind(for: error)
             if kind != .aborted, !isDeleted(id) {
                 recordSessionFailure(id, message: UserFacingError.message(error), kind: kind)
+                abortFailed = true
             }
+        }
+        if abortFailed {
+            // The abort request never reached the server (or the server
+            // rejected it), so the run may still be generating. Release the
+            // abort flag for a later Stop/retry but keep the run active and do
+            // not drain the queue into a still-busy server.
+            let isLatest = isLatestAbortRequest(id, sequence: sequence)
+            let latestClearsQueue = abortRequestsBySession[id]?.latestClearsQueue ?? clearQueue
+            let isLast = (abortRequestsBySession[id]?.pendingCount ?? 0) <= 1
+            if isLast {
+                abortingSessionIDs.remove(id)
+            }
+            return AbortOutcome(isLatest: isLatest, latestClearsQueue: latestClearsQueue)
         }
         // Only the abort request's own completion releases the abort flag.
         // An SSE `session.error(aborted)` or `session.idle` that lands first
@@ -3868,6 +3893,15 @@ final class SessionStore: ObservableObject {
     /// Per-session fallback snapshot refresh. The SSE stream remains the
     /// primary source of truth; this only keeps the visible transcript honest
     /// while its session still has an active run.
+    /// Starts polling only when the session is active and has no live poll
+    /// task; repeated busy heartbeats must not reset the 6s stall timer.
+    private func ensureFallbackPolling(for sessionID: String) {
+        guard activeSessionIDs.contains(sessionID),
+              !abortingSessionIDs.contains(sessionID),
+              pollTasksBySession[sessionID] == nil else { return }
+        startFallbackPolling(for: sessionID)
+    }
+
     private func startFallbackPolling(for sessionID: String) {
         stopPolling(for: sessionID)
         pollTasksBySession[sessionID] = Task { [weak self] in
@@ -4285,6 +4319,7 @@ final class SessionStore: ObservableObject {
                 if wasGenerating {
                     notifyCompletion(sessionID: sessionID)
                 }
+                generateTitleIfNeeded(sessionID: sessionID)
                 markUnreadIfNeeded(sessionID, wasGenerating: wasGenerating)
                 Task { await loadUsage() }
             } else if statusType == "retry" {
@@ -4300,9 +4335,15 @@ final class SessionStore: ObservableObject {
                 } else {
                     retryInfoBySession[sessionID] = info
                 }
+                if sessionID == selectedSessionID {
+                    ensureFallbackPolling(for: sessionID)
+                }
             } else if statusType == "busy" {
                 activeSessionIDs.insert(sessionID)
                 retryInfoBySession.removeValue(forKey: sessionID)
+                if sessionID == selectedSessionID {
+                    ensureFallbackPolling(for: sessionID)
+                }
             }
         case "message.updated":
             guard let info = event.object("info"),

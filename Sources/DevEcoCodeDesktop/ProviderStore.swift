@@ -161,6 +161,10 @@ final class ProviderStore: ObservableObject {
 
     private var api: APIClient?
     private var rawConfig: [String: JSONValue] = [:]
+    /// True only after `/config` has been fetched successfully for the current
+    /// connection. Mutations must not derive a full PATCH body from an empty or
+    /// stale `rawConfig`, or they wipe the server's other providers.
+    private var hasLoadedConfig = false
     private var loadTask: Task<Void, Never>?
 
     private func rebuildServerModelLookup() {
@@ -243,6 +247,9 @@ final class ProviderStore: ObservableObject {
             providers = []
             catalog = []
             rawConfig = [:]
+            hasLoadedConfig = false
+            signedInCatalogModelChoices = []
+            savedPermissions = []
             serverModels = []
             defaultModel = ""
             errorMessage = nil
@@ -279,6 +286,9 @@ final class ProviderStore: ObservableObject {
         providers = []
         catalog = []
         rawConfig = [:]
+        hasLoadedConfig = false
+        signedInCatalogModelChoices = []
+        savedPermissions = []
         errorMessage = nil
         serverModels = []
         defaultModel = ""
@@ -301,6 +311,7 @@ final class ProviderStore: ObservableObject {
             let config = try await configFetch
             guard generation == loadGeneration, api === self.api else { return }
             rawConfig = config.objectValue ?? [:]
+            hasLoadedConfig = true
             defaultModel = rawConfig["model"]?.stringValue ?? ""
             let providerObjects = rawConfig["provider"]?.objectValue ?? [:]
             providers = providerObjects.compactMap { ProviderEntry.parse(id: $0.key, value: $0.value) }
@@ -367,9 +378,35 @@ final class ProviderStore: ObservableObject {
         return ProviderEntry.parse(id: item.id, value: .object(object))
     }
 
+    /// Makes sure `rawConfig` reflects the current server before a mutation
+    /// builds a full replacement `provider` object from it. Waits for an
+    /// in-flight first load instead of cancelling it and patching an empty map.
+    private func ensureConfigLoaded(generation: Int) async -> Bool {
+        if !hasLoadedConfig {
+            if let task = loadTask {
+                await task.value
+            } else {
+                await load()
+            }
+        }
+        guard generation == connectionGeneration, api === self.api else { return false }
+        guard hasLoadedConfig else {
+            if errorMessage == nil {
+                errorMessage = NSLocalizedString(
+                    "Server configuration is not loaded yet. Try again once the connection is ready.",
+                    comment: ""
+                )
+            }
+            return false
+        }
+        return true
+    }
+
     func save(_ provider: ProviderEntry) async -> Bool {
         guard let api else { return false }
+        guard !isSaving else { return false }
         let generation = connectionGeneration
+        guard await ensureConfigLoaded(generation: generation) else { return false }
         // A load already in flight read the pre-save config. Invalidate it so
         // it cannot repaint stale providers after the PATCH succeeds.
         loadGeneration &+= 1
@@ -431,6 +468,7 @@ final class ProviderStore: ObservableObject {
     func delete(_ provider: ProviderEntry) async {
         guard let api else { return }
         let generation = connectionGeneration
+        guard await ensureConfigLoaded(generation: generation) else { return }
         loadGeneration &+= 1
         var providerObjects = rawConfig["provider"]?.objectValue ?? [:]
         providerObjects.removeValue(forKey: provider.id)

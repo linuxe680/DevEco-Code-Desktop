@@ -193,6 +193,9 @@ final class ServerManager: ObservableObject {
     /// waits for it before signalling the next group so two reapers cannot
     /// race on `waitpid` or leave a child holding the port/data directory.
     private var terminationTaskCompleting: Task<Void, Never>?
+    /// Identity of the current `terminationTaskCompleting`, so a stale waiter
+    /// cannot clear the property after a newer stop replaced the task.
+    private var terminationToken = 0
     private var startupActivity: NSObjectProtocol?
     /// Held from `launchServer` entry until immediately before spawning the
     /// child, so another instance cannot grab the port during log/data setup.
@@ -352,6 +355,27 @@ final class ServerManager: ObservableObject {
     /// Boots a new server process after adoption was not possible.
     private func startFresh() {
         guard !startupInFlight, !restartGate.inFlight, !isRestoringData, serverProcess == nil else { return }
+        // A plain Stop may still be waiting out its grace period or SIGKILL in
+        // a detached reaper. Booting now would put a second server on the same
+        // data directory. Wait for the old process group before starting.
+        if let pendingTermination = terminationTaskCompleting {
+            let token = terminationToken
+            let generation = launchGeneration
+            startupInFlight = true
+            state = .starting
+            errorMessage = nil
+            failureReason = nil
+            Task { @MainActor [weak self] in
+                await pendingTermination.value
+                guard let self, generation == self.launchGeneration else { return }
+                if self.terminationToken == token {
+                    self.terminationTaskCompleting = nil
+                }
+                self.startupInFlight = false
+                self.startFresh()
+            }
+            return
+        }
         beginStartupActivity()
         launchGeneration += 1
         let generation = launchGeneration
@@ -592,9 +616,15 @@ final class ServerManager: ObservableObject {
         // period left a surviving orphan that `reapOrphanedServer` could no
         // longer find on the next launch.
         guard let launched = teardown(clearPIDFile: false) else {
+            // Keep an older reaper reachable so a later Start waits for it.
+            if let previousTerminationTask {
+                terminationTaskCompleting = previousTerminationTask
+            }
             Self.clearStalePIDRecord()
             return
         }
+        terminationToken &+= 1
+        let token = terminationToken
         // 终止整个进程组（deveco 启动器 + Node 服务），避免孤儿进程占端口。
         launched.terminate()
         // `waitUntilExit` reaps the leader and waits for the whole process
@@ -616,6 +646,14 @@ final class ServerManager: ObservableObject {
             }
         }
         terminationTaskCompleting = terminationTask
+        // Clear the reference once the reaper finishes, unless a newer stop
+        // replaced it in the meantime.
+        Task { @MainActor [weak self] in
+            await terminationTask.value
+            guard let self, self.terminationToken == token,
+                  self.terminationTaskCompleting != nil else { return }
+            self.terminationTaskCompleting = nil
+        }
     }
 
     /// Starts one restart sequence, if none owns the gate already. Every
@@ -717,6 +755,11 @@ final class ServerManager: ObservableObject {
         let monitor = monitorTask
         let previousTerminationTask = terminationTaskCompleting
         guard let launched = teardown(clearPIDFile: false, cancelRestart: cancelRestart) else {
+            // No live server in `serverProcess`, but a prior `stop()` reaper
+            // may still be killing its process group.
+            if let previousTerminationTask {
+                await previousTerminationTask.value
+            }
             Self.clearStalePIDRecord()
             return
         }
@@ -1769,23 +1812,53 @@ final class ServerManager: ObservableObject {
     /// the server running between launches.
     nonisolated static func reapOrphanedServer() {
         guard AppSettings.quitBehavior == .stopServer else { return }
-        let record = withPIDFileLock { () -> ServerPIDRecord? in
-            let record = readPIDRecord(at: pidFileURL)
-            writePIDFileUnlocked(nil, port: nil, at: pidFileURL)
-            return record
-        }
-        guard let record else { return }
+        guard let record = withPIDFileLock({ readPIDRecord(at: pidFileURL) }) else { return }
         let pid = record.pid
-        guard kill(pid, 0) == 0 || errno == EPERM else { return }
+        guard isProcessAlive(pid) else {
+            clearPIDFile(ifMatching: pid)
+            return
+        }
         // Guard against pid reuse: only signal a process that is really the
         // deveco server, never an unrelated app that inherited the number.
-        guard processLooksLikeDeveco(pid) else { return }
-        _ = kill(-pid, SIGTERM)
+        guard processLooksLikeDeveco(pid) else {
+            // The PID now belongs to something else, so this record is stale.
+            clearPIDFile(ifMatching: pid)
+            return
+        }
+        // Older/adopted servers may not lead their own process group. Capture
+        // the fact once, while the leader is alive, and fall back to signalling
+        // the leader PID directly instead of silently missing it.
+        let ownsGroup = getpgid(pid) == pid
+        func treeAlive() -> Bool {
+            if isProcessAlive(pid) { return true }
+            guard ownsGroup else { return false }
+            let result = kill(-pid, 0)
+            return result == 0 || errno == EPERM
+        }
+        func signalTree(_ signal: Int32) {
+            if ownsGroup {
+                _ = kill(-pid, signal)
+            } else {
+                _ = kill(pid, signal)
+            }
+        }
+        signalTree(SIGTERM)
         for _ in 0..<20 {
             usleep(50_000)
-            if kill(-pid, 0) != 0 { return }
+            if !treeAlive() {
+                clearPIDFile(ifMatching: pid)
+                return
+            }
         }
-        _ = kill(-pid, SIGKILL)
+        signalTree(SIGKILL)
+        for _ in 0..<20 {
+            usleep(50_000)
+            if !treeAlive() {
+                clearPIDFile(ifMatching: pid)
+                return
+            }
+        }
+        // Still alive: keep the PID record so a later launch can try again.
     }
 
     nonisolated private static func processLooksLikeDeveco(_ pid: pid_t) -> Bool {

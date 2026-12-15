@@ -55,10 +55,11 @@ enum ProviderAuthService {
             let dataHome = file
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
-            let output = try run(
+            let output = try await runAsync(
                 arguments: ["providers", "logout", provider],
                 timeout: listTimeout,
-                environmentOverrides: ["XDG_DATA_HOME": dataHome.path]
+                environmentOverrides: ["XDG_DATA_HOME": dataHome.path],
+                timeoutMessage: "Timed out waiting for deveco sign-out."
             )
             if output.status != 0 {
                 throw ProviderAuthError.commandFailed(commandMessage(output))
@@ -141,59 +142,12 @@ enum ProviderAuthService {
         if !chunk.isEmpty { append(chunk) }
     }
 
-    private nonisolated static func run(
-        arguments: [String],
-        timeout: TimeInterval,
-        environmentOverrides: [String: String] = [:]
-    ) throws -> CommandOutput {
-        guard let executable = ServerManager.resolveDevecoExecutable() else {
-            throw ProviderAuthError.cliUnavailable
-        }
-        return try runSync(
-            executable: executable,
-            arguments: arguments,
-            timeout: timeout,
-            environmentOverrides: environmentOverrides
-        )
-    }
-
-    private nonisolated static func runSync(
-        executable: URL,
-        arguments: [String],
-        timeout: TimeInterval,
-        environmentOverrides: [String: String]
-    ) throws -> CommandOutput {
-        let task = Process()
-        task.executableURL = executable
-        task.arguments = arguments
-        var environment = ServerManager.cliEnvironment(executable: executable)
-        environment.merge(environmentOverrides) { _, new in new }
-        task.environment = environment
-
-        let output = Pipe()
-        task.standardOutput = output
-        task.standardError = output
-        task.standardInput = FileHandle.nullDevice
-
-        do {
-            try task.run()
-        } catch {
-            throw ProviderAuthError.commandFailed(error.localizedDescription)
-        }
-
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        task.waitUntilExit()
-        return CommandOutput(
-            status: task.terminationStatus,
-            text: String(data: data, encoding: .utf8) ?? ""
-        )
-    }
-
     private nonisolated static func runAsync(
         arguments: [String],
         timeout: TimeInterval,
         environmentOverrides: [String: String] = [:],
-        onAuthorizationURL: (@Sendable (URL) async -> Void)? = nil
+        onAuthorizationURL: (@Sendable (URL) async -> Void)? = nil,
+        timeoutMessage: String = "Timed out waiting for deveco sign-in."
     ) async throws -> CommandOutput {
         guard let executable = ServerManager.resolveDevecoExecutable() else {
             throw ProviderAuthError.cliUnavailable
@@ -234,12 +188,16 @@ enum ProviderAuthService {
         let status = await termination.wait()
         if status == nil {
             task.terminate()
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            let graceDeadline = Date().addingTimeInterval(0.2)
+            while task.isRunning, Date() < graceDeadline {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            if task.isRunning {
+                kill(task.processIdentifier, SIGKILL)
+            }
+            task.waitUntilExit()
             await outputCollector.stop()
-            throw ProviderAuthError.commandFailed(NSLocalizedString(
-                "Timed out waiting for deveco sign-in.",
-                comment: ""
-            ))
+            throw ProviderAuthError.commandFailed(NSLocalizedString(timeoutMessage, comment: ""))
         }
         await outputCollector.stop()
         let text = outputBox.text
@@ -403,6 +361,15 @@ enum ProviderAuthService {
         }
     }
 
+    /// Only the official DevEco Studio login hosts may be opened automatically.
+    /// A substring check let lookalikes such as `devecostudio.attacker.com`
+    /// through.
+    nonisolated static func isTrustedAuthorizationHost(_ host: String) -> Bool {
+        let normalized = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return normalized == "devecostudio.huawei.com"
+            || normalized.hasSuffix(".devecostudio.huawei.com")
+    }
+
     private nonisolated static func authorizationURL(from output: String) -> URL? {
         guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
         return detector.matches(
@@ -414,10 +381,16 @@ enum ProviderAuthService {
             guard let url = match.url,
                   let scheme = url.scheme?.lowercased(),
                   scheme == "https" || scheme == "http",
-                  (url.host?.lowercased() ?? "").contains("devecostudio") else { return nil }
+                  let host = url.host,
+                  isTrustedAuthorizationHost(host) else { return nil }
             return url
         }
         .first
+    }
+
+    /// Test hook exposing the link filter without spawning the CLI.
+    nonisolated static func authorizationURLForTesting(from output: String) -> URL? {
+        authorizationURL(from: output)
     }
 
     private nonisolated static func commandMessage(_ output: CommandOutput) -> String {
