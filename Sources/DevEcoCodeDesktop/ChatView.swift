@@ -51,6 +51,7 @@ struct ChatView: View {
     /// while ChatView only needs a stable reference for key handling. Using
     /// @StateObject here made every palette publish invalidate ChatView.
     @State private var paletteModel = ComposerPaletteModel()
+    @StateObject private var transcriptDetail = TranscriptDetailCoordinator()
     @State private var focusTrigger = 0
     @State private var searchQuery = ""
     @State private var searchMatchIndex = 0
@@ -317,6 +318,7 @@ struct ChatView: View {
             }
         }
         .background(Theme.canvas)
+        .environmentObject(transcriptDetail)
         // The split view re-applies the window's top inset per pane; opt out
         // so this row shares the titlebar row instead of sitting 28pt lower.
         .ignoresSafeArea(.container, edges: .top)
@@ -1508,6 +1510,7 @@ struct ChatView: View {
                     }
                 }
                 .onChange(of: store.selectedSessionID) { _ in
+                    transcriptDetail.dismiss()
                     // The scroll view is reused across sessions, so the
                     // previous transcript's offset carries over. A new
                     // session with the same message count never fires the
@@ -1519,6 +1522,17 @@ struct ChatView: View {
                     }
                 }
             }
+            .overlay(alignment: .bottom) {
+                if let presentation = transcriptDetail.presentation {
+                    TranscriptDetailPanel(presentation: presentation) {
+                        transcriptDetail.dismiss()
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: transcriptDetail.presentation?.id)
 
             if !store.queuedPrompts.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1956,6 +1970,82 @@ private struct ModelPickerRowView: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
+    }
+}
+
+/// Single non-modal detail surface for Thinking and Execution disclosures.
+/// It floats above the transcript instead of changing transcript layout, and
+/// stays inside the main window so VoiceOver and keyboard focus can reach it.
+private struct TranscriptDetailPanel: View {
+    let presentation: TranscriptDetailCoordinator.Presentation
+    let onClose: () -> Void
+
+    @AppStorage(AppSettings.Keys.chatFontSize)
+    private var chatFontSize = 14.0
+
+    private var isThinking: Bool {
+        presentation.thinkingText != nil
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: isThinking ? "brain" : "terminal")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(presentation.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 12)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(NSLocalizedString("Close details", comment: ""))
+                .accessibilityLabel(Text(NSLocalizedString("Close details", comment: "")))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+
+            Divider()
+
+            ScrollView(.vertical, showsIndicators: false) {
+                if let text = presentation.thinkingText {
+                    Text(text)
+                        .font(.system(size: ChatTypography.meta(chatFontSize)))
+                        .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(presentation.toolParts) { part in
+                            ToolCardView(
+                                part: part,
+                                context: presentation.toolContext
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                }
+            }
+            .frame(maxHeight: 300)
+        }
+        .frame(maxWidth: 620)
+        .background(Theme.detailPanelFill)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.refinedCardStroke)
+        )
+        .shadow(color: .black.opacity(0.22), radius: 16, y: 6)
     }
 }
 

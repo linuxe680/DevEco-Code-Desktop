@@ -1,6 +1,69 @@
 import SwiftUI
 import AppKit
 
+/// Owns the single floating detail panel shown above the transcript. Keeping
+/// this at ChatView level guarantees that expanding a second Thinking or
+/// Execution section switches the panel instead of stacking overlapping
+/// overlays, and keeps the panel inside the main window's accessibility tree.
+final class TranscriptDetailCoordinator: ObservableObject {
+    struct Presentation: Identifiable {
+        let id: String
+        let title: String
+        let thinkingText: String?
+        let toolParts: [Part]
+        let toolContext: ToolCardContext
+    }
+
+    @Published var presentation: Presentation?
+
+    func toggle(_ presentation: Presentation) {
+        if self.presentation?.id == presentation.id {
+            self.presentation = nil
+        } else {
+            self.presentation = presentation
+        }
+    }
+
+    func dismiss() {
+        presentation = nil
+    }
+
+    func isPresenting(_ id: String) -> Bool {
+        presentation?.id == id
+    }
+
+    func updateThinking(id: String, text: String) {
+        guard let current = presentation,
+              current.id == id,
+              current.thinkingText != nil else { return }
+        presentation = Presentation(
+            id: current.id,
+            title: current.title,
+            thinkingText: text,
+            toolParts: current.toolParts,
+            toolContext: current.toolContext
+        )
+    }
+
+    func updateTools(
+        id: String,
+        title: String,
+        parts: [Part],
+        context: ToolCardContext
+    ) {
+        guard let current = presentation,
+              current.id == id,
+              current.thinkingText == nil else { return }
+        presentation = Presentation(
+            id: current.id,
+            title: title,
+            thinkingText: nil,
+            toolParts: parts,
+            toolContext: context
+        )
+    }
+}
+
 struct MessageBubble: View, Equatable {
     let message: MessageRecord
     /// 由父视图显式传入：仅正在流式输出的最后一条为 true。
@@ -431,10 +494,17 @@ struct MessageBubble: View, Equatable {
             }
             VStack(alignment: .leading, spacing: 8) {
                 if let aggregatedThinking, !aggregatedThinking.isEmpty {
-                    ThinkingPanel(text: aggregatedThinking)
+                    ThinkingPanel(
+                        text: aggregatedThinking,
+                        panelID: "\(message.id)-thinking"
+                    )
                 }
                 if let groupedTools, !groupedTools.isEmpty {
-                    ToolRunPanel(parts: groupedTools, context: toolCardContext)
+                    ToolRunPanel(
+                        parts: groupedTools,
+                        context: toolCardContext,
+                        panelID: "\(message.id)-tools"
+                    )
                 }
                 ForEach(message.parts.filter {
                     !(suppressInlineReasoning && $0.type == "reasoning")
@@ -974,7 +1044,10 @@ private struct PartView: View {
                 )
             }
         case "reasoning":
-            ThinkingPanel(text: part.text ?? "")
+            ThinkingPanel(
+                text: part.text ?? "",
+                panelID: "part-\(part.id)-thinking"
+            )
         case "tool":
             ToolCardView(part: part, context: context)
         case "step", "subtask", "task":
@@ -1007,14 +1080,21 @@ private struct PartView: View {
 
 private struct ThinkingPanel: View {
     let text: String
+    let panelID: String
 
     @AppStorage(AppSettings.Keys.chatFontSize)
     private var chatFontSize = 14.0
+    @EnvironmentObject private var detailCoordinator: TranscriptDetailCoordinator
     @State private var expanded: Bool
 
-    init(text: String) {
+    init(text: String, panelID: String) {
         self.text = text
+        self.panelID = panelID
         _expanded = State(initialValue: AppSettings.expandThinking)
+    }
+
+    private var isFloatingOpen: Bool {
+        detailCoordinator.isPresenting(panelID)
     }
 
     var body: some View {
@@ -1023,7 +1103,19 @@ private struct ThinkingPanel: View {
             // control draws its own chevron, indent and padding, which made
             // the reasoning row sit visually apart from the tool row above it.
             Button {
-                withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
+                if AppSettings.expandThinking {
+                    withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
+                } else {
+                    detailCoordinator.toggle(
+                        TranscriptDetailCoordinator.Presentation(
+                            id: panelID,
+                            title: NSLocalizedString("Thinking", comment: ""),
+                            thinkingText: text,
+                            toolParts: [],
+                            toolContext: ToolCardContext()
+                        )
+                    )
+                }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "brain")
@@ -1035,7 +1127,7 @@ private struct ThinkingPanel: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.quaternary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .rotationEffect(.degrees((expanded || isFloatingOpen) ? 90 : 0))
                     Spacer(minLength: 0)
                 }
                 .padding(.vertical, 4)
@@ -1044,14 +1136,24 @@ private struct ThinkingPanel: View {
             .buttonStyle(.plain)
 
             if expanded {
-                Text(text)
-                    .font(.system(size: ChatTypography.meta(chatFontSize)))
-                    .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .padding(.leading, 17)
-                    .padding(.bottom, 2)
+                ScrollView(.vertical, showsIndicators: false) {
+                    Text(text)
+                        .font(.system(size: ChatTypography.meta(chatFontSize)))
+                        .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 17)
+                        .padding(.trailing, 4)
+                        .padding(.bottom, 6)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(maxHeight: 220)
             }
+        }
+        .onChange(of: text) { newText in
+            guard isFloatingOpen else { return }
+            detailCoordinator.updateThinking(id: panelID, text: newText)
         }
     }
 }
@@ -1059,26 +1161,43 @@ private struct ThinkingPanel: View {
 private struct ToolRunPanel: View {
     let parts: [Part]
     var context: ToolCardContext = ToolCardContext()
+    let panelID: String
 
     @AppStorage(AppSettings.Keys.chatFontSize)
     private var chatFontSize = 14.0
-    @State private var expanded = false
+    @EnvironmentObject private var detailCoordinator: TranscriptDetailCoordinator
 
     private var isRunning: Bool {
         parts.contains { $0.state?.status == "running" }
     }
 
-    private var summary: String {
+    private var isOpen: Bool {
+        detailCoordinator.isPresenting(panelID)
+    }
+
+    private func summary(for parts: [Part]) -> String {
         String(
             format: NSLocalizedString("Execution · %d steps", comment: ""),
             parts.count
         )
     }
 
+    private var summary: String {
+        summary(for: parts)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: expanded ? 6 : 0) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
+                detailCoordinator.toggle(
+                    TranscriptDetailCoordinator.Presentation(
+                        id: panelID,
+                        title: summary,
+                        thinkingText: nil,
+                        toolParts: parts,
+                        toolContext: context
+                    )
+                )
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: isRunning ? "gearshape.2" : "terminal")
@@ -1094,7 +1213,7 @@ private struct ToolRunPanel: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.quaternary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
                     Spacer(minLength: 0)
                 }
                 // No card background: a filled row competed with the answer
@@ -1105,14 +1224,24 @@ private struct ToolRunPanel: View {
             }
             .buttonStyle(.plain)
 
-            if expanded {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(parts) { part in
-                        ToolCardView(part: part, context: context)
-                    }
-                }
-                .padding(.top, 2)
-            }
+        }
+        .onChange(of: parts) { newParts in
+            guard isOpen else { return }
+            detailCoordinator.updateTools(
+                id: panelID,
+                title: summary(for: newParts),
+                parts: newParts,
+                context: context
+            )
+        }
+        .onChange(of: context) { newContext in
+            guard isOpen else { return }
+            detailCoordinator.updateTools(
+                id: panelID,
+                title: summary,
+                parts: parts,
+                context: newContext
+            )
         }
     }
 }

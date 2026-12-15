@@ -10,6 +10,10 @@ enum Theme {
     static let barFill = adaptive(light: 0xF4F4F4, dark: 0x242424)
     static let chromeFill = adaptive(light: 0xF7F7F7, dark: 0x222222)
     static let composerFill = adaptive(light: 0xFFFFFF, dark: 0x303030)
+    /// Opaque elevated surface for the transcript detail panel. Unlike the
+    /// lightweight card fills, this floats above prose and must not let the
+    /// text underneath bleed through.
+    static let detailPanelFill = adaptive(light: 0xFFFFFF, dark: 0x242424)
     static let windowChromeNSColor = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(srgbRed: 36.0 / 255.0, green: 36.0 / 255.0, blue: 36.0 / 255.0, alpha: 1)
