@@ -14,7 +14,7 @@ final class EventStreamTests: XCTestCase {
     }
 
     override func tearDown() {
-        stream.disconnect()
+        stream.shutdown()
         stream = nil
         super.tearDown()
     }
@@ -223,6 +223,23 @@ final class EventStreamTests: XCTestCase {
         stream.ingest(Data(#"data: {"type":"stale"}"#.utf8) + Data("\n\n".utf8))
         stream.disconnect()
 
+        wait(for: [delivered], timeout: 0.5)
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    func testExplicitShutdownDropsQueuedFramesAndStopsWatchdog() {
+        stream.decodeSynchronouslyForTesting = false
+        stream.connect(baseURL: URL(string: "http://127.0.0.1:1")!)
+        XCTAssertTrue(stream.isStalledCheckActive)
+
+        let delivered = expectation(description: "stale frame must not be delivered")
+        delivered.isInverted = true
+        stream.onEvent = { _ in delivered.fulfill() }
+        stream.ingest(Data(#"data: {"type":"stale"}"#.utf8) + Data("\n\n".utf8))
+        stream.shutdown()
+
+        XCTAssertFalse(stream.isConnected)
+        XCTAssertFalse(stream.isStalledCheckActive)
         wait(for: [delivered], timeout: 0.5)
         XCTAssertTrue(events.isEmpty)
     }

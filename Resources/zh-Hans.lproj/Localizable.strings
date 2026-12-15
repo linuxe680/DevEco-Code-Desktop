@@ -378,6 +378,7 @@
 /* 活动条与 Diff 面板 */
 "Working…" = "正在工作…";
 "Stopping…" = "正在停止…";
+"Approve this app in System Settings → General → Login Items & Extensions, then reopen Settings." = "请在「系统设置 → 通用 → 登录项与扩展」中批准此应用，然后重新打开设置。";
 "Expand All" = "全部展开";
 "Collapse All" = "全部收起";
 "Filter files" = "筛选文件";

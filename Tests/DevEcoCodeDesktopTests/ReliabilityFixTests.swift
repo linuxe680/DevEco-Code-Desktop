@@ -338,4 +338,50 @@ final class ReliabilityFixTests: XCTestCase {
         XCTAssertNotNil(port)
         XCTAssertGreaterThanOrEqual(port ?? 0, 65_530)
     }
+
+    @MainActor
+    func testRestartAfterStopWaitsForPreviousTermination() async throws {
+        let started = expectation(description: "previous termination started")
+        let gate = AsyncGate()
+        let previous = Task.detached {
+            started.fulfill()
+            await gate.wait()
+        }
+        let server = ServerManager()
+        server.setTerminationTaskForTesting(previous)
+        await fulfillment(of: [started], timeout: 1)
+
+        let waitTask = Task { @MainActor [weak server] in
+            await server?.waitForPreviousTerminationForTesting()
+        }
+        await Task.yield()
+        XCTAssertFalse(gate.isOpen)
+
+        gate.open()
+        await previous.value
+        await waitTask.value
+    }
+}
+
+private final class AsyncGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+
+    var isOpen: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return opened
+    }
+
+    func wait() async {
+        while !isOpen {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    func open() {
+        lock.lock()
+        opened = true
+        lock.unlock()
+    }
 }

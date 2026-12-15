@@ -123,6 +123,24 @@ enum ProviderAuthService {
         let text: String
     }
 
+    /// The final readability callback can race `terminationHandler`. Wait for
+    /// the handler to observe EOF, then read any bytes that arrived after the
+    /// process exited so a login error cannot lose its last line.
+    static func drainFinalOutput(
+        handle: FileHandle,
+        reachedEOF: OutputBox.EOFFlag,
+        append: (Data) -> Void = { _ in }
+    ) async {
+        let deadline = Date().addingTimeInterval(0.5)
+        while !reachedEOF.isSet, Date() < deadline {
+            let chunk = handle.availableData
+            if !chunk.isEmpty { append(chunk) }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let chunk = handle.availableData
+        if !chunk.isEmpty { append(chunk) }
+    }
+
     private nonisolated static func run(
         arguments: [String],
         timeout: TimeInterval,
@@ -191,9 +209,11 @@ enum ProviderAuthService {
         let output = Pipe()
         let outputHandle = output.fileHandleForReading
         let outputBox = OutputBox()
+        let outputReachedEOF = OutputBox.EOFFlag()
         outputHandle.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
+                outputReachedEOF.set()
                 handle.readabilityHandler = nil
                 return
             }
@@ -221,21 +241,52 @@ enum ProviderAuthService {
         let status = await termination.wait()
         if status == nil {
             task.terminate()
+            try? await Task.sleep(nanoseconds: 200_000_000)
             outputHandle.readabilityHandler = nil
             throw ProviderAuthError.commandFailed(NSLocalizedString(
                 "Timed out waiting for deveco sign-in.",
                 comment: ""
             ))
         }
+        await drainFinalOutput(
+            handle: outputHandle,
+            reachedEOF: outputReachedEOF,
+            append: { chunk in
+                if let discoveredURL = outputBox.append(chunk), let onAuthorizationURL {
+                    Task.detached(priority: .utility) {
+                        await onAuthorizationURL(discoveredURL)
+                    }
+                }
+            }
+        )
         outputHandle.readabilityHandler = nil
         let text = outputBox.text
         return CommandOutput(status: status ?? -1, text: text)
     }
 
-    private final class OutputBox: @unchecked Sendable {
+    final class OutputBox: @unchecked Sendable {
         private let lock = DispatchSemaphore(value: 1)
         private var data = Data()
         private var openedURL: URL?
+
+        final class EOFFlag: @unchecked Sendable {
+            private let lock = DispatchSemaphore(value: 1)
+            private var value = false
+
+            var isSet: Bool {
+                lock.wait()
+                defer { lock.signal() }
+                return value
+            }
+
+            func set() {
+                lock.wait()
+                value = true
+                lock.signal()
+            }
+        }
+
+        private let reachedEOF = EOFFlag()
 
         func append(_ chunk: Data) -> URL? {
             lock.wait()

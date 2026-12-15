@@ -1210,7 +1210,7 @@ final class SessionStore: ObservableObject {
                 guard let self, self.api != nil else { return }
                 // Force a fresh socket without clearing the session list:
                 // a silent SSE connection is the classic "app froze" symptom.
-                self.eventStream.disconnect()
+                self.eventStream.shutdown()
                 self.scheduleReconnect()
             }
         }
@@ -1446,7 +1446,7 @@ final class SessionStore: ObservableObject {
         // Persist the live composer before the state below clears it.
         flushDrafts()
         api = nil
-        eventStream.disconnect()
+        eventStream.shutdown()
         // In-flight responses from the old server must not repopulate the UI
         // after the connection is gone (the next server may reuse the same
         // session ids from a restored data directory).

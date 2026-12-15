@@ -34,6 +34,12 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     /// cannot reach the new connection.
     private let generationLock = NSLock()
     private var generationStorage: UInt64 = 0
+    /// Shared snapshot of the callback target. The background decoder must
+    /// not form a weak reference to `self` while the owning store releases it:
+    /// ARC can already be tearing down the Objective-C object, and objc weak
+    /// registration then aborts the process. Keeping the snapshot in a box
+    /// lets queued frames check the generation without touching `self`.
+    private let callbacks = Callbacks()
     /// Existing tests drive `ingest` synchronously and assert immediately.
     /// Production leaves this false; the async path is covered separately.
     var decodeSynchronouslyForTesting = false
@@ -50,6 +56,27 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     /// 静默丢帧会让 UI 永远停在旧状态——需要显式告警。
     private var consecutiveDecodeFailures = 0
     private static let failureWarningThreshold = 5
+
+    private final class Callbacks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var onEvent: ((DevEvent) -> Void)?
+        private var generation: UInt64 = 0
+
+        func update(onEvent: ((DevEvent) -> Void)?, generation: UInt64) {
+            lock.lock()
+            self.onEvent = onEvent
+            self.generation = generation
+            lock.unlock()
+        }
+
+        func deliver(_ event: DevEvent, expectedGeneration: UInt64) {
+            lock.lock()
+            let valid = generation == expectedGeneration
+            let handler = valid ? onEvent : nil
+            lock.unlock()
+            handler?(event)
+        }
+    }
 
     /// True once any SSE byte (including `: keepalive` comments) has arrived.
     /// The UI uses this to distinguish "connected but thinking" from a dead
@@ -86,15 +113,7 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     }
 
     deinit {
-        stalledCheck?.cancel()
-        // `URLSession` strongly retains its delegate (this object), and we hold
-        // the session — a retain cycle. Without invalidating here the stream
-        // (and its buffer / delegate) would never deallocate unless `disconnect`
-        // happened to be called. `invalidateAndCancel` breaks the cycle safely;
-        // it does not fire our callbacks.
-        task?.cancel()
-        session?.invalidateAndCancel()
-        session = nil
+        shutdown()
     }
 
     private var streamGeneration: UInt64 {
@@ -109,21 +128,16 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         generationLock.unlock()
     }
 
-    /// Clears the decode-failure counter on the queue that owns it. Tests
-    /// decode synchronously on the main queue, so clearing asynchronously
-    /// there would race with the assertions that follow `disconnect()`.
+    /// The counter is only read/written by the synchronous decoding path used
+    /// in tests. Production decoding is static and never touches it, so there
+    /// is no background-queue state to reset.
     private func resetDecodeFailures() {
-        if decodeSynchronouslyForTesting {
-            consecutiveDecodeFailures = 0
-        } else {
-            decodeQueue.async { [weak self] in
-                self?.consecutiveDecodeFailures = 0
-            }
-        }
+        consecutiveDecodeFailures = 0
     }
 
     func connect(baseURL: URL) {
         disconnect()
+        callbacks.update(onEvent: onEvent, generation: streamGeneration)
         ensureStalledCheck()
         let configuration = URLSessionConfiguration.default
         configuration.urlCache = nil
@@ -140,7 +154,16 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     }
 
     func disconnect() {
+        shutdown()
+    }
+
+    /// Explicit terminal lifecycle: cancels the socket, watchdog and pending
+    /// decoded-frame delivery. `disconnect()` calls this too, but callers that
+    /// own a stream should be able to state that it is going away without
+    /// depending on `deinit` (which may run on an arbitrary thread).
+    func shutdown() {
         bumpStreamGeneration()
+        callbacks.update(onEvent: nil, generation: streamGeneration)
         // Nil out the task first so the completion callback knows the close
         // was intentional and does not trigger a reconnect.
         task?.cancel()
@@ -251,18 +274,20 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     func ingest(_ data: Data) {
         lastReceiveDate = Date()
         isReceivingHeartbeats = true
+        callbacks.update(onEvent: onEvent, generation: streamGeneration)
         buffer.append(data)
         let generation = streamGeneration
         let synchronous = decodeSynchronouslyForTesting
         while let frame = nextFrameData() {
             if synchronous {
-                handleFrame(frame, generation: generation, deliverSynchronously: true)
+                handleFrame(frame, generation: generation)
             } else {
-                decodeQueue.async { [weak self] in
-                    self?.handleFrame(
+                let callbacks = self.callbacks
+                decodeQueue.async {
+                    EventStream.decodeDetachedFrame(
                         frame,
                         generation: generation,
-                        deliverSynchronously: false
+                        callbacks: callbacks
                     )
                 }
             }
@@ -309,11 +334,7 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         return frame
     }
 
-    private func handleFrame(
-        _ data: Data,
-        generation: UInt64,
-        deliverSynchronously: Bool
-    ) {
+    private func handleFrame(_ data: Data, generation: UInt64) {
         guard generation == streamGeneration else { return }
         guard let frame = String(data: data, encoding: .utf8) else { return }
         var payloads: [String] = []
@@ -362,13 +383,49 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         }
         consecutiveDecodeFailures = 0
         Performance.signposter.emitEvent("SSE.frame.decoded", "type=\(event.type)")
-        if deliverSynchronously {
-            onEvent?(event)
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, generation == self.streamGeneration else { return }
-                self.onEvent?(event)
+        onEvent?(event)
+    }
+
+    private static func decodeDetachedFrame(
+        _ data: Data,
+        generation: UInt64,
+        callbacks: Callbacks
+    ) {
+        let event = parseFrame(data)
+        guard let event else { return }
+        Performance.signposter.emitEvent("SSE.frame.decoded", "type=\(event.type)")
+        DispatchQueue.main.async {
+            callbacks.deliver(event, expectedGeneration: generation)
+        }
+    }
+
+    private static func parseFrame(_ data: Data) -> DevEvent? {
+        guard let frame = String(data: data, encoding: .utf8) else { return nil }
+        var payloads: [String] = []
+        var eventName: String?
+        let normalized = frame
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("data:") {
+                payloads.append(String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces))
+            } else if line.hasPrefix("event:"), eventName == nil {
+                let name = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { eventName = name }
             }
         }
+        guard !payloads.isEmpty else { return nil }
+        var payload = payloads.joined(separator: "\n")
+        if let eventName, let jsonData = payload.data(using: .utf8),
+           var object = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any],
+           object["type"] == nil {
+            object["type"] = eventName
+            if let merged = try? JSONSerialization.data(withJSONObject: object) {
+                payload = String(decoding: merged, as: UTF8.self)
+            }
+        }
+        guard let json = payload.data(using: .utf8) else { return nil }
+        return try? JSONDecoder.deveco.decode(DevEvent.self, from: json)
     }
 }

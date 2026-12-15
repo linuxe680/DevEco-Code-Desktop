@@ -12,6 +12,7 @@
 "Working…" = "Working…";
 "Thinking…" = "Thinking…";
 "Stopping…" = "Stopping…";
+"Approve this app in System Settings → General → Login Items & Extensions, then reopen Settings." = "Approve this app in System Settings → General → Login Items & Extensions, then reopen Settings.";
 "Today %@" = "Today %@";
 "Yesterday %@" = "Yesterday %@";
 "Agents & Tools" = "Agents & Tools";

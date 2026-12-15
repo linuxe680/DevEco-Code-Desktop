@@ -624,12 +624,18 @@ private struct GeneralSettingsPane: View {
                             .onChange(of: launchAtLogin) { enabled in
                                 do {
                                     try LoginItemManager.setEnabled(enabled)
+                                    launchAtLogin = LoginItemManager.isEnabled
                                     launchError = nil
                                 } catch {
                                     launchAtLogin = LoginItemManager.isEnabled
                                     launchError = UserFacingError.message(error)
                                 }
                             }
+                        if LoginItemManager.status == .requiresApproval {
+                            Text(NSLocalizedString("Approve this app in System Settings → General → Login Items & Extensions, then reopen Settings.", comment: ""))
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
                         if let launchError {
                             Text(launchError)
                                 .font(.caption)

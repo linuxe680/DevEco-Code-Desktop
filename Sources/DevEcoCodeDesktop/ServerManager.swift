@@ -169,6 +169,15 @@ final class ServerManager: ObservableObject {
     /// Test seam: set the preflight result without shelling out.
     func setCLIAvailabilityForTesting(_ value: CLIAvailability) { cliAvailability = value }
 
+    /// Test seam for chained-termination ordering without launching a server.
+    func setTerminationTaskForTesting(_ task: Task<Void, Never>?) {
+        terminationTaskCompleting = task
+    }
+
+    func waitForPreviousTerminationForTesting() async {
+        await terminationTaskCompleting?.value
+    }
+
     private(set) var port: UInt16 = 4096
 
     /// Handle to the managed server's process group. Replaces `Process` so
@@ -180,6 +189,10 @@ final class ServerManager: ObservableObject {
     private var outputReadQueue: DispatchQueue?
     private var logHandle: FileHandle?
     private var healthTask: Task<Void, Never>?
+    /// The detached process-group reaper from the last `stop()`. A later stop
+    /// waits for it before signalling the next group so two reapers cannot
+    /// race on `waitpid` or leave a child holding the port/data directory.
+    private var terminationTaskCompleting: Task<Void, Never>?
     private var startupActivity: NSObjectProtocol?
     /// Held from `launchServer` entry until immediately before spawning the
     /// child, so another instance cannot grab the port during log/data setup.
@@ -573,6 +586,7 @@ final class ServerManager: ObservableObject {
         // gets ECHILD); the reaper waits for the monitor to actually exit
         // first so only one reaper runs at a time.
         let monitor = monitorTask
+        let previousTerminationTask = terminationTaskCompleting
         // Keep the PID record until the group is confirmed gone. Deleting it
         // up front (as this used to) meant a force-quit inside the 1.5s grace
         // period left a surviving orphan that `reapOrphanedServer` could no
@@ -587,10 +601,11 @@ final class ServerManager: ObservableObject {
         // group, including a Node child that outlives the deveco launcher.
         // Clearing the PID record here prevents a later escalation from
         // silently leaving a live orphan that no launch can discover.
-        Task.detached(priority: .utility) {
+        let terminationTask = Task.detached(priority: .utility) {
             // Let the monitor loop finish (cancelled in teardown) so it is not
             // waiting on the same pid concurrently with us.
             await monitor?.value
+            await previousTerminationTask?.value
             if launched.waitUntilExit(timeout: 3) {
                 ServerManager.clearPIDFile(ifMatching: launched.pid)
             } else {
@@ -600,6 +615,7 @@ final class ServerManager: ObservableObject {
                 }
             }
         }
+        terminationTaskCompleting = terminationTask
     }
 
     /// Starts one restart sequence, if none owns the gate already. Every
@@ -682,6 +698,10 @@ final class ServerManager: ObservableObject {
         // The restart itself tears the server down, so this teardown must not
         // cancel the token it is running under.
         await stopAndWait(cancelRestart: false)
+        // `stopAndWait` has its own reaper, but a provider-refresh restart can
+        // follow a plain `stop()` whose detached reaper is still finishing.
+        // Let it complete before launching on the same port/data directory.
+        await terminationTaskCompleting?.value
         guard restartGate.finish(token) else { return }
         start()
     }
@@ -695,6 +715,7 @@ final class ServerManager: ObservableObject {
         // Capture the monitor before teardown nils it: its loop `waitpid`s
         // the same leader PID, and the reaper below must not race it.
         let monitor = monitorTask
+        let previousTerminationTask = terminationTaskCompleting
         guard let launched = teardown(clearPIDFile: false, cancelRestart: cancelRestart) else {
             Self.clearStalePIDRecord()
             return
@@ -704,6 +725,7 @@ final class ServerManager: ObservableObject {
             // Let the monitor loop finish (cancelled in teardown) so only one
             // reaper runs at a time — same fix `stop()` already got.
             await monitor?.value
+            await previousTerminationTask?.value
             return launched.waitUntilExit(timeout: timeout)
         }.value
         if !exited {
@@ -748,6 +770,7 @@ final class ServerManager: ObservableObject {
     ) -> ProcessGroupLauncher.Launched? {
         launchGeneration += 1
         startupInFlight = false
+        terminationTaskCompleting = nil
         if cancelRestart {
             restartGate.cancel()
         }
@@ -948,6 +971,7 @@ final class ServerManager: ObservableObject {
         // the data directory while a fresh server starts over it. Signal the
         // whole group before dropping the handle.
         launched.forceKill()
+        let groupIsGone = launched.waitUntilExit(timeout: 1)
         serverProcess = nil
         monitorTask?.cancel()
         monitorTask = nil
@@ -955,6 +979,9 @@ final class ServerManager: ObservableObject {
         endStartupActivity()
         state = .failed
         failureReason = .exited
+        if groupIsGone {
+            Self.clearPIDFile(ifMatching: launched.pid)
+        }
         Log.server.error("deveco serve exited unexpectedly")
         // Keep both the marker check and the displayed detail on the same
         // window. The full 20KB tail can still contain "node: No such file"
