@@ -215,7 +215,8 @@ struct MessageBubble: View, Equatable {
         // ThinkingPanel. Counting the hidden copy here made those members
         // render as empty rows carrying only their own footer.
         let hasInlineReasoning = !suppressesInlineReasoning && message.parts.contains {
-            !$0.isInjected && $0.type == "reasoning" && ($0.text?.isEmpty == false)
+            !$0.isInjected && $0.type == "reasoning"
+                && !($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         return hasText
             || aggregatedThinking?.isEmpty == false
@@ -505,9 +506,7 @@ struct MessageBubble: View, Equatable {
                 .accessibilityHidden(!actionsVisible)
             Spacer(minLength: 0)
         }
-            // 24pt + the 2pt inner gap + the 8pt stack gap keeps the
-            // inter-message rhythm at the previous 34pt.
-            .frame(height: 24)
+        .frame(height: actionsVisible ? 24 : 0)
             .onHover { inside in
                 actionBarHovered = inside
                 updateActionVisibility()

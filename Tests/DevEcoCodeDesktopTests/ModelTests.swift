@@ -870,6 +870,24 @@ extension ModelTests {
         )
     }
 
+    func testEmptyReasoningPlaceholderIsNotRenderable() throws {
+        let message = MessageRecord(
+            info: MessageInfo(id: "msg_reasoning_empty", role: "assistant"),
+            parts: [
+                Part(id: "p_reason", type: "reasoning", text: " \n\t "),
+                Part(id: "p_finish", type: "step-finish"),
+            ]
+        )
+        XCTAssertFalse(
+            MessageBubble.shouldRender(
+                in: message,
+                groupedTools: nil,
+                suppressesInlineReasoning: false,
+                suppressesInlineTools: true
+            )
+        )
+    }
+
     func testBookkeepingOnlyMessageIsNotRenderable() throws {
         let json = #"""
         [{"info":{"id":"msg_book","role":"user"},"parts":[
