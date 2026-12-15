@@ -1232,20 +1232,12 @@ struct ChatView: View {
                 Text(store.accessMode.shortLabel)
                     .lineLimit(1)
             }
-            .font(.system(size: ChatTypography.meta(chatFontSize), weight: .semibold))
-            .foregroundStyle(store.accessMode == .allowAll ? Color.orange : Color.secondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .foregroundColor(store.accessMode == .allowAll ? .orange : .primary)
             .background(
-                store.accessMode == .allowAll
-                    ? Color.orange.opacity(0.14)
-                    : Theme.subtleFill,
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().stroke(
-                    store.accessMode == .allowAll ? Color.orange.opacity(0.45) : Theme.softStroke
-                )
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(store.accessMode == .allowAll ? Color.orange.opacity(0.22) : Color.clear)
             )
         }
         .menuStyle(.borderlessButton)

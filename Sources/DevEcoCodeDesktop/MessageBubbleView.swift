@@ -73,7 +73,7 @@ struct MessageBubble: View, Equatable {
     @State private var hovered = false
     @State private var actionBarHovered = false
     @State private var actionsVisible = false
-    @State private var hideActionsWorkItem: DispatchWorkItem?
+    @State private var hideActionsTask: Task<Void, Never>?
     @State private var copied = false
     @State private var copyResetTask: Task<Void, Never>?
 
@@ -337,9 +337,16 @@ struct MessageBubble: View, Equatable {
             }
         }
         .onDisappear {
-            hideActionsWorkItem?.cancel()
+            hideActionsTask?.cancel()
+            hideActionsTask = nil
             copyResetTask?.cancel()
             copyResetTask = nil
+        }
+        .overlay(alignment: .bottomLeading) {
+            if renderable {
+                hoverActionRowOverlay
+                    .offset(y: 16)
+            }
         }
     }
 
@@ -382,7 +389,6 @@ struct MessageBubble: View, Equatable {
                         .monospacedDigit()
                         .padding(.trailing, 4)
                 }
-                hoverActionRow
             }
                 .contentShape(Rectangle())
                 .onHover { inside in
@@ -480,7 +486,7 @@ struct MessageBubble: View, Equatable {
             .padding(.vertical, 3)
 
             if isUser || renderable {
-                hoverActionRow
+                EmptyView()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -491,26 +497,33 @@ struct MessageBubble: View, Equatable {
         }
     }
 
-    /// The strip keeps a fixed-height slot in the message row. It used to be
-    /// The strip stays out of layout until hovered, so revealing the copy
-    /// button cannot shift the transcript while the user is scrolling. A
-    /// transparent hit area extends the bubble's hover region into the slot.
+    /// The strip never participates in layout. It is drawn as an overlay just
+    /// below the message, so showing the copy button cannot move the
+    /// transcript or leave an empty 24pt slot under every message. The
+    /// transparent hit area keeps hover continuous while entering the strip.
     private var hoverActionRow: some View {
-        hoverActionBar
-            .opacity(actionsVisible ? 1 : 0)
-            .allowsHitTesting(actionsVisible)
-            .accessibilityHidden(!actionsVisible)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        ZStack(alignment: .topLeading) {
+            hoverActionBar
+                .opacity(actionsVisible ? 1 : 0)
+                .allowsHitTesting(actionsVisible)
+                .accessibilityHidden(!actionsVisible)
+        }
+        .frame(height: 0)
+        .zIndex(10)
+    }
+
+    private var hoverActionRowOverlay: some View {
+        hoverActionRow
+            .frame(maxWidth: .infinity, minHeight: 0, alignment: .topLeading)
             .overlay(alignment: .topLeading) {
                 Color.clear
-                    .frame(height: 24)
+                    .frame(width: 220, height: 26)
                     .contentShape(Rectangle())
                     .onHover { inside in
                         actionBarHovered = inside
                         updateActionVisibility()
                     }
             }
-            .frame(height: actionsVisible ? 24 : 0)
     }
 
     private func updateActionVisibility() {
@@ -519,8 +532,8 @@ struct MessageBubble: View, Equatable {
             return
         }
         if hovered || actionBarHovered {
-            hideActionsWorkItem?.cancel()
-            hideActionsWorkItem = nil
+            hideActionsTask?.cancel()
+            hideActionsTask = nil
             actionsVisible = true
         } else {
             scheduleActionHide()
@@ -530,19 +543,18 @@ struct MessageBubble: View, Equatable {
     /// A short grace period covers the gap between the bubble and the strip,
     /// and the hand-off between their two hover tracking areas.
     private func scheduleActionHide() {
-        hideActionsWorkItem?.cancel()
-        let item = DispatchWorkItem {
-            guard !hovered, !actionBarHovered, !isStreamingThis else { return }
-            hideActionsWorkItem = nil
+        hideActionsTask?.cancel()
+        hideActionsTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled, !hovered, !actionBarHovered, !isStreamingThis else { return }
+            hideActionsTask = nil
             actionsVisible = false
         }
-        hideActionsWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: item)
     }
 
     private func hideActionsImmediately() {
-        hideActionsWorkItem?.cancel()
-        hideActionsWorkItem = nil
+        hideActionsTask?.cancel()
+        hideActionsTask = nil
         actionBarHovered = false
         actionsVisible = false
     }
