@@ -34,6 +34,22 @@ final class ComposerStateMachineTests: XCTestCase {
         XCTAssertEqual(state.submit(model: nil, variant: nil, agent: nil, isBusy: true)?.queued, true)
     }
 
+    func testSubmitWhileAbortingStillMarksQueued() {
+        var state = ComposerState()
+        state.draft = "continuous prompt"
+
+        let submission = state.submit(
+            model: nil,
+            variant: nil,
+            agent: nil,
+            isBusy: true
+        )
+
+        XCTAssertEqual(submission?.snapshot.text, "continuous prompt")
+        XCTAssertEqual(submission?.queued, true)
+        XCTAssertEqual(state.draft, "")
+    }
+
     func testSubmitEmptyDraftReturnsNil() {
         var state = ComposerState()
         state.draft = "   \n  "

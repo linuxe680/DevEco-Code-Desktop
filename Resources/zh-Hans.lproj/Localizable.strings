@@ -317,6 +317,7 @@
 "Preview" = "预览";
 "Readable replies, clear code blocks, and comfortable tool output." = "清晰易读的回复、代码块与工具输出。";
 "Send message" = "发送消息";
+"Queue message" = "加入队列";
 "Stop generating" = "停止生成";
 "Write a message…" = "输入消息…";
 
@@ -376,6 +377,7 @@
 
 /* 活动条与 Diff 面板 */
 "Working…" = "正在工作…";
+"Stopping…" = "正在停止…";
 "Expand All" = "全部展开";
 "Collapse All" = "全部收起";
 "Filter files" = "筛选文件";

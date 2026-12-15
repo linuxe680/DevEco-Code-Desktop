@@ -624,15 +624,27 @@ final class ServerManager: ObservableObject {
         let deadline = Date().addingTimeInterval(timeout)
         var wait = RestartWaitState()
         while Date() < deadline {
-            guard restartGate.owns(token), !Task.isCancelled else {
+            if Task.isCancelled {
                 restartTask.cancel()
                 return false
             }
-            if serverStateMatchesRestart(state, wait: wait, gateOwnsToken: restartGate.owns(token)) {
+            // `restartAfterStop` calls `restartGate.finish(token)` and then
+            // `start()` in the same main-actor turn, so by the time the new
+            // process reaches `.running` the gate is already released. Check
+            // the success state *before* gating on ownership, otherwise a
+            // successful restart is misread as cancelled and the documented
+            // "returns after the new process is healthy" contract is broken.
+            let owns = restartGate.owns(token)
+            if serverStateMatchesRestart(state, wait: wait, gateOwnsToken: owns) {
                 return true
             }
             wait.observe(state: restartWaitState(from: state))
+            // `.failed` after a teardown is terminal; a successful `.running`
+            // was already returned above.
             if wait.isFinished { return false }
+            // Gate released but the server is not `.starting`: the restart was
+            // cancelled/failed (or the user stopped it), so stop waiting.
+            if !owns && state != .starting { return false }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         restartTask.cancel()
@@ -928,7 +940,14 @@ final class ServerManager: ObservableObject {
         guard state != .stopped else { return }
         // A monitor from a previous run can wake up after stop()/start() and
         // would otherwise mark the freshly launched server as failed.
-        guard serverProcess?.pid == expectedPID else { return }
+        guard let launched = serverProcess, launched.pid == expectedPID else { return }
+        // The monitor only reaps the leader. A Node child in the same process
+        // group can outlive an unexpected leader crash; once `serverProcess`
+        // is nil, neither `stop()` nor `reapOrphanedServer()` can find the
+        // group again, so a lingering child would keep holding the port and
+        // the data directory while a fresh server starts over it. Signal the
+        // whole group before dropping the handle.
+        launched.forceKill()
         serverProcess = nil
         monitorTask?.cancel()
         monitorTask = nil

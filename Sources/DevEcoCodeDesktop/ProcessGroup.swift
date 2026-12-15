@@ -30,11 +30,19 @@ enum ProcessGroupLauncher {
         /// be reaped with `waitpid`; a server adopted from a previous run has
         /// to be polled and signalled by PID instead.
         let isChild: Bool
+        /// True when signalling `-pid` reaches a process group this app owns.
+        /// Captured once at construction: for an adopted server the
+        /// group-leader probe must run while the leader is still alive.
+        /// Re-probing `getpgid` later fails after the leader exits and would
+        /// silently downgrade to a leader-only signal, missing Node children
+        /// that still hold the port and data directory.
+        let ownsProcessGroup: Bool
 
-        init(pid: pid_t, startTime: String?, isChild: Bool = true) {
+        init(pid: pid_t, startTime: String?, isChild: Bool = true, ownsProcessGroup: Bool? = nil) {
             self.pid = pid
             self.startTime = startTime
             self.isChild = isChild
+            self.ownsProcessGroup = ownsProcessGroup ?? isChild
         }
 
         /// Takes over a server that outlived the previous launch. It is not our
@@ -44,15 +52,17 @@ enum ProcessGroupLauncher {
             self.pid = pid
             self.startTime = Self.leaderStartTime(pid)
             self.isChild = false
+            self.ownsProcessGroup = getpgid(pid) == pid
         }
 
         /// Signals the tree. A child owns its own process group (see `launch`),
         /// so the negative PID reaches every descendant. An adopted process may
-        /// have been started outside this app, so only signal the group when it
-        /// is still its own leader.
+        /// have been started outside this app; it was checked for group
+        /// leadership when adopted, so use that captured fact rather than a
+        /// probe that fails once the leader has already exited.
         private func signalTree(_ sig: Int32) {
             guard pid > 0 else { return }
-            if isChild || getpgid(pid) == pid {
+            if ownsProcessGroup {
                 _ = kill(-pid, sig)
             } else {
                 _ = kill(pid, sig)
@@ -67,7 +77,7 @@ enum ProcessGroupLauncher {
             signalTree(SIGTERM)
             guard gracePeriod > 0 else { return }
             let expectedStart = startTime
-            let signalsGroup = isChild || getpgid(group) == group
+            let signalsGroup = ownsProcessGroup
             DispatchQueue.global(qos: .userInitiated).asyncAfter(
                 deadline: .now() + gracePeriod
             ) { [self] in
@@ -132,11 +142,20 @@ enum ProcessGroupLauncher {
             // immediately and the group probe below would misread that as
             // "already exited". Poll the process itself instead.
             guard isChild else {
+                // An adopted server may be its own process-group leader. When
+                // it is, `signalTree` terminates the *group* (`kill(-pgid)`),
+                // but a lingering child (Node) can survive the leader. Poll
+                // the exact target `signalTree` signals; polling only the
+                // leader would report "exited" while children still hold the
+                // port/data directory and suppress the caller's escalation.
+                let isAlive: () -> Bool = ownsProcessGroup
+                    ? { kill(-group, 0) == 0 || errno == EPERM }
+                    : { Self.isProcessAlive(group) }
                 while Date() < deadline {
-                    if kill(group, 0) != 0, errno == ESRCH { return true }
+                    if !isAlive() { return true }
                     Thread.sleep(forTimeInterval: 0.05)
                 }
-                return kill(group, 0) != 0 && errno == ESRCH
+                return !isAlive()
             }
             var leaderReaped = false
             while Date() < deadline {

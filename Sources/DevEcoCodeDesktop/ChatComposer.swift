@@ -1,78 +1,11 @@
 import SwiftUI
 import AppKit
 
-/// Slim sticky bar above the transcript, visible while the agent works even
-/// when the user has scrolled away from the tail: current tool, todo
-/// progress, and retry state in one line.
-struct ActivityBar: View {
-    let tool: Part?
-    let todoProgress: String?
-    let retryInfo: String?
-    /// The agent is model-generating when no tool is executing.
-    var isThinking: Bool = false
-    /// True when a run is active but no activity arrived for a long time.
-    var stalled: Bool = false
-    var onStop: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-            if let tool {
-                Image(systemName: "hammer")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-                Text(Theme.toolName(tool.tool))
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(1)
-            } else if isThinking {
-                Image(systemName: "brain")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.blue)
-                Text(NSLocalizedString("Thinking…", comment: "model is generating"))
-                    .font(.system(size: 14, weight: .semibold))
-            } else {
-                Text(NSLocalizedString("Working…", comment: ""))
-                    .font(.system(size: 14, weight: .semibold))
-            }
-            if let todoProgress {
-                Label(todoProgress, systemImage: "checklist")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            if let retryInfo, !retryInfo.isEmpty {
-                Label(retryInfo, systemImage: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.orange)
-                    .lineLimit(1)
-            } else if stalled {
-                Text(NSLocalizedString("No output for a while — press Esc to stop.", comment: ""))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.orange)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            Button(action: onStop) {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.red)
-            }
-            .buttonStyle(.plain)
-            .help(NSLocalizedString("Stop generating", comment: ""))
-            .accessibilityLabel(Text(NSLocalizedString("Stop generating", comment: "")))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(Theme.chromeFill)
-    }
-}
-
-/// Hosts the sticky `ActivityBar` and owns the running-tool scan. Pulling the
-/// scan out of `ChatView.body` means a transcript walk happens only when this
-/// subview's body re-evaluates (when `store.messages`/status change, or on the
-/// 5s tick) instead of on every parent body evaluation.
-struct ActivityStatusBar: View {
-    @EnvironmentObject var store: SessionStore
+/// Compact live status line inside the composer, mirroring Codex: progress
+/// stays next to the input instead of consuming a full row above the thread.
+@MainActor
+struct ComposerActivityStatus: View {
+    @EnvironmentObject private var store: SessionStore
 
     private var runningTool: Part? {
         for message in store.messages.reversed() {
@@ -83,21 +16,41 @@ struct ActivityStatusBar: View {
         return nil
     }
 
-    var body: some View {
-        // Periodic tick re-evaluates the stalled hint; the ActivityBar is the
-        // single generation indicator (composer keeps a mini one).
-        TimelineView(.periodic(from: .now, by: 5)) { _ in
-            let tool = runningTool
-            ActivityBar(
-                tool: tool,
-                todoProgress: store.todos.isEmpty ? nil : "\(store.todos.filter(\.isDone).count)/\(store.todos.count)",
-                retryInfo: store.retryInfo,
-                isThinking: tool == nil,
-                stalled: store.isStreamStalled
-            ) {
-                store.abort()
-            }
+    private var summary: String {
+        if let retryInfo = store.retryInfo, !retryInfo.isEmpty {
+            return retryInfo
         }
+        if let id = store.selectedSessionID,
+           store.abortingSessionIDs.contains(id) {
+            return NSLocalizedString("Stopping…", comment: "composer running status")
+        }
+        if let tool = runningTool {
+            let name = Theme.toolName(tool.tool)
+            if let summary = tool.state?.summary, !summary.isEmpty {
+                return "\(name) · \(summary)"
+            }
+            return name
+        }
+        if !store.todos.isEmpty {
+            let done = store.todos.filter(\.isDone).count
+            return "\(NSLocalizedString("Thinking…", comment: "model is generating")) · \(done)/\(store.todos.count)"
+        }
+        return NSLocalizedString("Thinking…", comment: "model is generating")
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView()
+                .controlSize(.mini)
+            Text(summary)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 3)
     }
 }
 

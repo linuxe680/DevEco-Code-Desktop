@@ -26,6 +26,10 @@ final class ComposerModel: ObservableObject {
     /// the input reads.
     @Published private(set) var token = UUID()
 
+    var hasSendableContent: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     func bumpToken() { token = UUID() }
 
     /// Called after a user-visible text change so the store can persist the

@@ -499,11 +499,11 @@ struct MessageBubble: View, Equatable {
     /// both forced a translucent backdrop re-render while scrolling.
     private var hoverActionRow: some View {
         HStack(spacing: 0) {
-            Spacer(minLength: 0)
             hoverActionBar
                 .opacity(actionsVisible ? 1 : 0)
                 .allowsHitTesting(actionsVisible)
                 .accessibilityHidden(!actionsVisible)
+            Spacer(minLength: 0)
         }
             // 24pt + the 2pt inner gap + the 8pt stack gap keeps the
             // inter-message rhythm at the previous 34pt.
@@ -836,6 +836,7 @@ final class StreamingReveal: ObservableObject {
     /// one-shot 300-glyph burst visibly types over a few seconds.
     private static let glyphsPerSecond = 62.0
     private static let minInterval = 0.024
+    private static let seedGlyphCount = 6
 
     func update(target newTarget: String, isStreaming newStreaming: Bool) {
         let signpost = Performance.signposter.beginInterval(
@@ -876,7 +877,7 @@ final class StreamingReveal: ObservableObject {
         lastTarget = newTarget
         guard activated else { return }
         if newStreaming && displayedCount == 0 && !characters.isEmpty {
-            advance(min(6, characters.count))
+            advance(min(Self.seedGlyphCount, characters.count))
         }
         if !newStreaming && displayedCount == 0 {
             displayedCount = characters.count

@@ -289,6 +289,36 @@ final class ReliabilityFixTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 3)
     }
 
+    /// An adopted server that is a process-group leader keeps its group alive
+    /// through a Node child even after the leader exits. `waitUntilExit` used
+    /// to poll only the leader PID, so it reported "exited" while a child still
+    /// held the port. It must poll the same target `signalTree` signals.
+    func testAdoptedWaitUntilExitSeesLingeringGroupChild() throws {
+        let pipe = Pipe()
+        let config = ProcessGroupLauncher.Configuration(
+            executable: URL(fileURLWithPath: "/bin/sh"),
+            // Backgrounded `sleep` stays in the launcher's process group after
+            // the shell exits, mimicking the deveco → Node tree.
+            arguments: ["-c", "sleep 30 & sleep 0.6"],
+            environment: [:],
+            workingDirectory: FileManager.default.temporaryDirectory,
+            stdout: pipe.fileHandleForWriting,
+            stderr: pipe.fileHandleForWriting
+        )
+        let launched = try ProcessGroupLauncher.launch(config)
+        try pipe.fileHandleForWriting.close()
+        // Adopt while the leader is still alive so group leadership is captured.
+        let adopted = ProcessGroupLauncher.Launched(adopting: launched.pid)
+        XCTAssertTrue(adopted.ownsProcessGroup, "a SETPGROUP launch is a group leader")
+        // Reap the leader; the backgrounded `sleep` keeps the group alive.
+        waitpid(launched.pid, nil, 0)
+        XCTAssertFalse(
+            adopted.waitUntilExit(timeout: 0.3),
+            "must not report the group exited while a child is still alive"
+        )
+        _ = kill(-launched.pid, SIGKILL)
+    }
+
     /// A held port reservation must make the same port unbindable by another
     /// instance until it is released — this is the TOCTOU window closing.
     func testPortReservationBlocksConcurrentBindUntilReleased() {

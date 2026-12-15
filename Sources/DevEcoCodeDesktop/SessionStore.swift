@@ -149,6 +149,13 @@ final class SessionStore: ObservableObject {
         guard let id = selectedSessionID else { return false }
         return activeSessionIDs.contains(id) || abortingSessionIDs.contains(id)
     }
+    var hasSendableComposerContent: Bool {
+        guard let id = selectedSessionID,
+              isConnected,
+              vanishedSelectedSessionID != id,
+              (!composer.hasSendableContent || !attachments.isEmpty) else { return false }
+        return true
+    }
     @Published var errorMessage: String?
     /// Human-readable retry info from session.status (e.g. "attempt 2: rate limited").
     @Published private var retryInfoBySession: [String: String] = [:]

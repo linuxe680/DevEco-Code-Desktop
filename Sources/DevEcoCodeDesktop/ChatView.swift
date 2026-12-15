@@ -1364,16 +1364,6 @@ struct ChatView: View {
                 Divider()
             }
 
-            if store.isSending || store.retryInfo != nil {
-                // Isolated in a subview so the full-transcript scan for the
-                // running tool happens on the activity bar's own schedule
-                // (store.messages changes / the 5s tick), not on every
-                // ChatView.body evaluation (which also fires on each
-                // transcript mutation and each keystroke via the store's
-                // @Published changes).
-                ActivityStatusBar()
-            }
-
             ScrollViewReader { proxy in
                 ScrollView {
                     Group {
@@ -1653,6 +1643,9 @@ struct ChatView: View {
             changeSummaryPill
 
             VStack(spacing: 8) {
+                if store.isSending || store.retryInfo != nil {
+                    ComposerActivityStatus()
+                }
                 ComposerPalette(
                     composer: store.composer,
                     model: paletteModel,

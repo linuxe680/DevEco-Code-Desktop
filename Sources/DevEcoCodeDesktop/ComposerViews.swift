@@ -58,49 +58,56 @@ struct ComposerSendButton: View {
     @EnvironmentObject private var store: SessionStore
     @ObservedObject var composer: ComposerModel
 
-    private var canSend: Bool {
-        (!composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !store.attachments.isEmpty)
-            && store.selectedSessionID != nil
-            && store.isConnected
-            && !store.isSelectedSessionVanished
-    }
-
     var body: some View {
-        Button {
-            if store.isSending {
-                store.abort()
-            } else {
-                store.send()
-            }
-        } label: {
-            Image(systemName: store.isSending ? "stop.fill" : "arrow.up")
-                .font(.system(size: 12, weight: .bold))
-                // The disc is `primary.opacity(0.85)`: near-white in dark,
-                // near-black in light. `userBubble` is the exact inverse, so
-                // the glyph stays legible across both appearances and both
-                // send states.
-                .foregroundStyle(Theme.userBubble)
-                .frame(width: 26, height: 26)
-                .background(
-                    Circle().fill(
-                        store.isSending
-                            ? Color.primary.opacity(0.85)
-                            : Color.primary.opacity(canSend ? 0.85 : 0.18)
+        HStack(spacing: 6) {
+            Button {
+                if store.isSending {
+                    store.abort()
+                } else {
+                    store.send()
+                }
+            } label: {
+                let showsStop = store.isSending && !store.hasSendableComposerContent
+                Image(systemName: showsStop ? "stop.fill" : "arrow.up")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Theme.userBubble)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        Circle().fill(
+                            showsStop
+                                ? Color.primary.opacity(0.85)
+                                : Color.primary.opacity(store.hasSendableComposerContent ? 0.85 : 0.18)
+                        )
                     )
-                )
-                .contentShape(Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!store.hasSendableComposerContent && !store.isSending)
+            .help(store.isSending && !store.hasSendableComposerContent
+                  ? NSLocalizedString("Stop generating", comment: "")
+                  : NSLocalizedString("Send message", comment: ""))
+            .accessibilityLabel(Text(store.isSending && !store.hasSendableComposerContent
+                  ? NSLocalizedString("Stop generating", comment: "")
+                  : NSLocalizedString("Send message", comment: "")))
+
+            if store.isSending {
+                Button {
+                    store.abort()
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Theme.subtleFill))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(NSLocalizedString("Stop generating", comment: ""))
+                .accessibilityLabel(Text(NSLocalizedString("Stop generating", comment: "")))
+            }
         }
-        .buttonStyle(.plain)
         .padding(.leading, 4)
         .keyboardShortcut(.return, modifiers: .command)
-        .disabled(!canSend && !store.isSending)
-        .help(store.isSending
-              ? NSLocalizedString("Stop generating", comment: "")
-              : NSLocalizedString("Send message", comment: ""))
-        .accessibilityLabel(Text(store.isSending
-              ? NSLocalizedString("Stop generating", comment: "")
-              : NSLocalizedString("Send message", comment: "")))
     }
 }
 
