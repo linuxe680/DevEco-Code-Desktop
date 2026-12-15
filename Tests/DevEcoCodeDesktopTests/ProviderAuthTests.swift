@@ -24,6 +24,27 @@ final class ProviderAuthTests: XCTestCase {
         XCTAssertEqual(outputBox.text, "final error line\n")
     }
 
+    @MainActor
+    func testDrainFinalOutputReadsPromptExitTail() async throws {
+        let pipe = Pipe()
+        let outputBox = ProviderAuthService.OutputBox()
+        let reachedEOF = ProviderAuthService.OutputBox.EOFFlag()
+        let handle = pipe.fileHandleForReading
+        let final = Data("login failed\n".utf8)
+        Task.detached {
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            pipe.fileHandleForWriting.write(final)
+            try? pipe.fileHandleForWriting.close()
+        }
+
+        await ProviderAuthService.drainFinalOutput(
+            handle: handle,
+            reachedEOF: reachedEOF,
+            append: { _ = outputBox.append($0) }
+        )
+        XCTAssertEqual(outputBox.text, "login failed\n")
+    }
+
     func testCredentialFileIsDetectedAtConfiguredXDGDataHome() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("deveco-auth-test-\(UUID().uuidString)", isDirectory: true)

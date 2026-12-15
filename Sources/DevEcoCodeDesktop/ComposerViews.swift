@@ -58,16 +58,35 @@ struct ComposerSendButton: View {
     @EnvironmentObject private var store: SessionStore
     @ObservedObject var composer: ComposerModel
 
+    enum Action: Equatable {
+        case queue
+        case stop
+        case disabled
+    }
+
+    nonisolated static func action(canQueue: Bool, isSending: Bool) -> Action {
+        if canQueue { return .queue }
+        if isSending { return .stop }
+        return .disabled
+    }
+
     var body: some View {
         HStack(spacing: 6) {
+            // A queued prompt is a send, not a stop: while the reply streams,
+            // the primary arrow appears only once the user typed something.
+            let canQueue = store.hasSendableComposerContent
+            let action = Self.action(canQueue: canQueue, isSending: store.isSending)
             Button {
-                if store.isSending {
-                    store.abort()
-                } else {
+                switch action {
+                case .queue:
                     store.send()
+                case .stop:
+                    store.abort()
+                case .disabled:
+                    break
                 }
             } label: {
-                let showsStop = store.isSending && !store.hasSendableComposerContent
+                let showsStop = action == .stop
                 Image(systemName: showsStop ? "stop.fill" : "arrow.up")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(Theme.userBubble)
@@ -76,38 +95,31 @@ struct ComposerSendButton: View {
                         Circle().fill(
                             showsStop
                                 ? Color.primary.opacity(0.85)
-                                : Color.primary.opacity(store.hasSendableComposerContent ? 0.85 : 0.18)
+                                : Color.primary.opacity(canQueue ? 0.85 : 0.18)
                         )
                     )
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .disabled(!store.hasSendableComposerContent && !store.isSending)
-            .help(store.isSending && !store.hasSendableComposerContent
-                  ? NSLocalizedString("Stop generating", comment: "")
-                  : NSLocalizedString("Send message", comment: ""))
-            .accessibilityLabel(Text(store.isSending && !store.hasSendableComposerContent
-                  ? NSLocalizedString("Stop generating", comment: "")
-                  : NSLocalizedString("Send message", comment: "")))
-
-            if store.isSending {
-                Button {
-                    store.abort()
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Theme.subtleFill))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help(NSLocalizedString("Stop generating", comment: ""))
-                .accessibilityLabel(Text(NSLocalizedString("Stop generating", comment: "")))
-            }
+            .disabled(action == .disabled)
+            .help(action.help)
+            .accessibilityLabel(Text(action.help))
         }
         .padding(.leading, 4)
         .keyboardShortcut(.return, modifiers: .command)
+    }
+}
+
+extension ComposerSendButton.Action {
+    var help: String {
+        switch self {
+        case .queue:
+            return NSLocalizedString("Queue message", comment: "")
+        case .stop:
+            return NSLocalizedString("Stop generating", comment: "")
+        case .disabled:
+            return NSLocalizedString("Send message", comment: "")
+        }
     }
 }
 

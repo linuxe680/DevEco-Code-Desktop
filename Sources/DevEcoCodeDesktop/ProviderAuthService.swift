@@ -210,27 +210,20 @@ enum ProviderAuthService {
         let outputHandle = output.fileHandleForReading
         let outputBox = OutputBox()
         let outputReachedEOF = OutputBox.EOFFlag()
-        outputHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                outputReachedEOF.set()
-                handle.readabilityHandler = nil
-                return
-            }
-            let discoveredURL = outputBox.append(chunk)
-            if let discoveredURL {
-                Task.detached(priority: .utility) {
-                    await onAuthorizationURL?(discoveredURL)
-                }
-            }
-        }
+        let outputCollector = OutputCollector(
+            handle: outputHandle,
+            outputBox: outputBox,
+            reachedEOF: outputReachedEOF,
+            onAuthorizationURL: onAuthorizationURL
+        )
+        outputCollector.start()
         task.standardOutput = output
         task.standardError = output
 
         do {
             try task.run()
         } catch {
-            outputHandle.readabilityHandler = nil
+            await outputCollector.stop()
             throw ProviderAuthError.commandFailed(error.localizedDescription)
         }
 
@@ -242,24 +235,13 @@ enum ProviderAuthService {
         if status == nil {
             task.terminate()
             try? await Task.sleep(nanoseconds: 200_000_000)
-            outputHandle.readabilityHandler = nil
+            await outputCollector.stop()
             throw ProviderAuthError.commandFailed(NSLocalizedString(
                 "Timed out waiting for deveco sign-in.",
                 comment: ""
             ))
         }
-        await drainFinalOutput(
-            handle: outputHandle,
-            reachedEOF: outputReachedEOF,
-            append: { chunk in
-                if let discoveredURL = outputBox.append(chunk), let onAuthorizationURL {
-                    Task.detached(priority: .utility) {
-                        await onAuthorizationURL(discoveredURL)
-                    }
-                }
-            }
-        )
-        outputHandle.readabilityHandler = nil
+        await outputCollector.stop()
         let text = outputBox.text
         return CommandOutput(status: status ?? -1, text: text)
     }
@@ -304,6 +286,82 @@ enum ProviderAuthService {
             defer { lock.signal() }
             return String(data: data, encoding: .utf8) ?? ""
         }
+    }
+
+    /// All pipe reads happen on one serial queue. The previous design let
+    /// `readabilityHandler` and `drainFinalOutput` call `availableData` at
+    /// the same time when a child kept the write end open past exit;
+    /// `FileHandle` does not support concurrent readers.
+    private final class OutputCollector: @unchecked Sendable {
+        private let handle: FileHandle
+        private let outputBox: OutputBox
+        private let reachedEOF: OutputBox.EOFFlag
+        private let onAuthorizationURL: (@Sendable (URL) async -> Void)?
+        private let queue = DispatchQueue(label: "DevEcoCodeDesktop.auth-output")
+
+        init(
+            handle: FileHandle,
+            outputBox: OutputBox,
+            reachedEOF: OutputBox.EOFFlag,
+            onAuthorizationURL: (@Sendable (URL) async -> Void)?
+        ) {
+            self.handle = handle
+            self.outputBox = outputBox
+            self.reachedEOF = reachedEOF
+            self.onAuthorizationURL = onAuthorizationURL
+        }
+
+        func start() {
+            handle.readabilityHandler = { [weak self] handle in
+                guard let self else { return }
+                self.queue.sync {
+                    let chunk = handle.availableData
+                    if chunk.isEmpty {
+                        self.reachedEOF.set()
+                        handle.readabilityHandler = nil
+                        return
+                    }
+                    self.append(chunk)
+                }
+            }
+        }
+
+        func stop() async {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    self.handle.readabilityHandler = nil
+                    ProviderAuthService.drainFinalOutputSync(
+                        handle: self.handle,
+                        reachedEOF: self.reachedEOF,
+                        append: { self.append($0) }
+                    )
+                    continuation.resume()
+                }
+            }
+        }
+
+        private func append(_ chunk: Data) {
+            guard let discoveredURL = outputBox.append(chunk) else { return }
+            guard let onAuthorizationURL else { return }
+            Task.detached(priority: .utility) {
+                await onAuthorizationURL(discoveredURL)
+            }
+        }
+    }
+
+    private static func drainFinalOutputSync(
+        handle: FileHandle,
+        reachedEOF: OutputBox.EOFFlag,
+        append: (Data) -> Void
+    ) {
+        let deadline = Date().addingTimeInterval(0.5)
+        while !reachedEOF.isSet, Date() < deadline {
+            let chunk = handle.availableData
+            if !chunk.isEmpty { append(chunk) }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        let chunk = handle.availableData
+        if !chunk.isEmpty { append(chunk) }
     }
 
     private final class AsyncProcessTermination: @unchecked Sendable {

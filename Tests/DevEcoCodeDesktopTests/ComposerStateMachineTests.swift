@@ -249,4 +249,25 @@ final class ComposerStateMachineTests: XCTestCase {
             hasSelectedSession: true, isConnected: true, isVanished: true
         ))
     }
+
+    func testSendButtonQueuesOnlyWhenThereIsInput() {
+        XCTAssertEqual(
+            ComposerSendButton.action(canQueue: true, isSending: false),
+            .queue
+        )
+        XCTAssertEqual(
+            ComposerSendButton.action(canQueue: true, isSending: true),
+            .queue,
+            "typing during generation must queue, not show stop"
+        )
+        XCTAssertEqual(
+            ComposerSendButton.action(canQueue: false, isSending: true),
+            .stop,
+            "an empty composer while generating keeps the stop control"
+        )
+        XCTAssertEqual(
+            ComposerSendButton.action(canQueue: false, isSending: false),
+            .disabled
+        )
+    }
 }

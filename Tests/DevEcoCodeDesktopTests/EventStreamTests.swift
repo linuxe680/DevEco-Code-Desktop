@@ -243,4 +243,32 @@ final class EventStreamTests: XCTestCase {
         wait(for: [delivered], timeout: 0.5)
         XCTAssertTrue(events.isEmpty)
     }
+
+    func testAsyncDecodeTracksFailuresAfterValidFrame() {
+        stream.decodeSynchronouslyForTesting = false
+        let keepaliveIgnored = expectation(description: "heartbeat must not count as decode failure")
+        keepaliveIgnored.isInverted = true
+        let invalidIgnored = expectation(description: "invalid frame must not emit")
+        invalidIgnored.isInverted = true
+        let delivered = expectation(description: "two valid frames delivered")
+        delivered.expectedFulfillmentCount = 2
+        stream.onEvent = { [weak self] event in
+            self?.events.append(event)
+            if event.type != "a" {
+                invalidIgnored.fulfill()
+            }
+            delivered.fulfill()
+        }
+
+        stream.ingest(Data("data: {\"type\":\"a\"}\n\n".utf8))
+        stream.ingest(Data(": keepalive\n\n".utf8))
+        stream.ingest(Data("data: not-json\n\n".utf8))
+        stream.ingest(Data("data: {\"type\":\"a\"}\n\n".utf8))
+        wait(for: [delivered, invalidIgnored], timeout: 2)
+
+        XCTAssertEqual(events.map(\.type), ["a", "a"])
+        XCTAssertEqual(stream.callbacksConsecutiveDecodeFailuresForTesting, 0)
+        wait(for: [keepaliveIgnored], timeout: 0.2)
+        stream.shutdown()
+    }
 }

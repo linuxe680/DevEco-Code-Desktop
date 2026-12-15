@@ -1226,11 +1226,27 @@ struct ChatView: View {
                 }
             }
         } label: {
-            Text(store.accessMode.shortLabel)
-                .lineLimit(1)
-                .font(.system(size: ChatTypography.meta(chatFontSize)))
-                .foregroundStyle(store.accessMode == .allowAll ? Color.orange : Color.secondary)
-                .padding(.vertical, 3)
+            HStack(spacing: 4) {
+                Image(systemName: store.accessMode.symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(store.accessMode.shortLabel)
+                    .lineLimit(1)
+            }
+            .font(.system(size: ChatTypography.meta(chatFontSize), weight: .semibold))
+            .foregroundStyle(store.accessMode == .allowAll ? Color.orange : Color.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(
+                store.accessMode == .allowAll
+                    ? Color.orange.opacity(0.14)
+                    : Theme.subtleFill,
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(
+                    store.accessMode == .allowAll ? Color.orange.opacity(0.45) : Theme.softStroke
+                )
+            )
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

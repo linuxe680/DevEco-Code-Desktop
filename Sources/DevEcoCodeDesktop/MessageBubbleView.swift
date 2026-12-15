@@ -492,25 +492,25 @@ struct MessageBubble: View, Equatable {
     }
 
     /// The strip keeps a fixed-height slot in the message row. It used to be
-    /// an overlay hanging below the bubble: the pointer had to cross an
-    /// untracked gap to reach it, so the strip appeared/disappeared and the
-    /// scroll view repainted on every crossing (the reported flicker).
-    /// Reserving the slot means hover never changes layout and the strip's
-    /// hit area is continuous with the bubble. No material and no animation:
-    /// both forced a translucent backdrop re-render while scrolling.
+    /// The strip stays out of layout until hovered, so revealing the copy
+    /// button cannot shift the transcript while the user is scrolling. A
+    /// transparent hit area extends the bubble's hover region into the slot.
     private var hoverActionRow: some View {
-        HStack(spacing: 0) {
-            hoverActionBar
-                .opacity(actionsVisible ? 1 : 0)
-                .allowsHitTesting(actionsVisible)
-                .accessibilityHidden(!actionsVisible)
-            Spacer(minLength: 0)
-        }
-        .frame(height: actionsVisible ? 24 : 0)
-            .onHover { inside in
-                actionBarHovered = inside
-                updateActionVisibility()
+        hoverActionBar
+            .opacity(actionsVisible ? 1 : 0)
+            .allowsHitTesting(actionsVisible)
+            .accessibilityHidden(!actionsVisible)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topLeading) {
+                Color.clear
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        actionBarHovered = inside
+                        updateActionVisibility()
+                    }
             }
+            .frame(height: actionsVisible ? 24 : 0)
     }
 
     private func updateActionVisibility() {

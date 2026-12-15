@@ -970,8 +970,6 @@ final class ServerManager: ObservableObject {
         // group again, so a lingering child would keep holding the port and
         // the data directory while a fresh server starts over it. Signal the
         // whole group before dropping the handle.
-        launched.forceKill()
-        let groupIsGone = launched.waitUntilExit(timeout: 1)
         serverProcess = nil
         monitorTask?.cancel()
         monitorTask = nil
@@ -979,9 +977,17 @@ final class ServerManager: ObservableObject {
         endStartupActivity()
         state = .failed
         failureReason = .exited
-        if groupIsGone {
-            Self.clearPIDFile(ifMatching: launched.pid)
+        // The leader is already gone and `waitUntilExit` polls the process
+        // group for up to one second. Doing that here used to block the main
+        // actor exactly when the UI needed to present the failure. Keep the
+        // PID record until the detached reaper confirms the group is gone.
+        let terminationTask = Task.detached(priority: .utility) {
+            launched.forceKill()
+            if launched.waitUntilExit(timeout: 1) {
+                ServerManager.clearPIDFile(ifMatching: launched.pid)
+            }
         }
+        terminationTaskCompleting = terminationTask
         Log.server.error("deveco serve exited unexpectedly")
         // Keep both the marker check and the displayed detail on the same
         // window. The full 20KB tail can still contain "node: No such file"

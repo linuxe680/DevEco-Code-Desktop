@@ -52,15 +52,13 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     /// 200 event-stream (401/404, an HTML error page, a proxy interstitial).
     private(set) var lastHTTPStatus: Int?
 
-    /// 连续解码失败计数。服务端事件格式变更或密钥轮换时，
-    /// 静默丢帧会让 UI 永远停在旧状态——需要显式告警。
-    private var consecutiveDecodeFailures = 0
     private static let failureWarningThreshold = 5
 
     private final class Callbacks: @unchecked Sendable {
         private let lock = NSLock()
         private var onEvent: ((DevEvent) -> Void)?
         private var generation: UInt64 = 0
+        private var consecutiveDecodeFailures = 0
 
         func update(onEvent: ((DevEvent) -> Void)?, generation: UInt64) {
             lock.lock()
@@ -76,6 +74,35 @@ final class EventStream: NSObject, URLSessionDataDelegate {
             lock.unlock()
             handler?(event)
         }
+
+        func noteDecoded() {
+            lock.lock()
+            consecutiveDecodeFailures = 0
+            lock.unlock()
+        }
+
+        /// Returns true only on the frame that crosses the warning threshold,
+        /// so a schema regression is logged once per burst instead of per frame.
+        func noteDecodeFailure() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            consecutiveDecodeFailures += 1
+            return consecutiveDecodeFailures == Self.failureWarningThreshold
+        }
+
+        func resetDecodeFailures() {
+            lock.lock()
+            consecutiveDecodeFailures = 0
+            lock.unlock()
+        }
+
+        var consecutiveDecodeFailuresForTesting: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return consecutiveDecodeFailures
+        }
+
+        private static let failureWarningThreshold = 5
     }
 
     /// True once any SSE byte (including `: keepalive` comments) has arrived.
@@ -128,11 +155,8 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         generationLock.unlock()
     }
 
-    /// The counter is only read/written by the synchronous decoding path used
-    /// in tests. Production decoding is static and never touches it, so there
-    /// is no background-queue state to reset.
     private func resetDecodeFailures() {
-        consecutiveDecodeFailures = 0
+        callbacks.resetDecodeFailures()
     }
 
     func connect(baseURL: URL) {
@@ -258,6 +282,10 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         return elapsed >= max(0, timeout)
     }
 
+    var callbacksConsecutiveDecodeFailuresForTesting: Int {
+        callbacks.consecutiveDecodeFailuresForTesting
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard self.task === task else { return }
         self.task = nil
@@ -283,11 +311,19 @@ final class EventStream: NSObject, URLSessionDataDelegate {
                 handleFrame(frame, generation: generation)
             } else {
                 let callbacks = self.callbacks
+                let frameIsKeepalive = {
+                    guard let text = String(data: frame, encoding: .utf8) else { return false }
+                    return !text.split(separator: "\n").contains { line in
+                        line.trimmingCharacters(in: .whitespaces).hasPrefix("data:")
+                    }
+                }
                 decodeQueue.async {
                     EventStream.decodeDetachedFrame(
                         frame,
                         generation: generation,
-                        callbacks: callbacks
+                        callbacks: callbacks,
+                        onDecodeFailure: { callbacks.noteDecodeFailure() },
+                        isKeepalive: frameIsKeepalive
                     )
                 }
             }
@@ -372,16 +408,15 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         }
         guard let json = payload.data(using: .utf8),
               let event = try? JSONDecoder.deveco.decode(DevEvent.self, from: json) else {
-            consecutiveDecodeFailures += 1
             let summary = ServerManager.redact(String(payload.prefix(120)))
-            if consecutiveDecodeFailures == Self.failureWarningThreshold {
-                Log.stream.warning("Dropped \(self.consecutiveDecodeFailures) consecutive SSE frames; server event schema may have changed. Payload prefix: \(summary, privacy: .public)")
+            if callbacks.noteDecodeFailure() {
+                Log.stream.warning("Dropped \(Self.failureWarningThreshold) consecutive SSE frames; server event schema may have changed. Payload prefix: \(summary, privacy: .public)")
             } else {
                 Log.stream.debug("dropped undecodable SSE frame (\(summary, privacy: .public))")
             }
             return
         }
-        consecutiveDecodeFailures = 0
+        callbacks.noteDecoded()
         Performance.signposter.emitEvent("SSE.frame.decoded", "type=\(event.type)")
         onEvent?(event)
     }
@@ -389,10 +424,24 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     private static func decodeDetachedFrame(
         _ data: Data,
         generation: UInt64,
-        callbacks: Callbacks
+        callbacks: Callbacks,
+        onDecodeFailure: @escaping () -> Bool,
+        isKeepalive: @escaping () -> Bool
     ) {
         let event = parseFrame(data)
-        guard let event else { return }
+        guard let event else {
+            if isKeepalive() { return }
+            let summary = ServerManager.redact(
+                String(decoding: data.prefix(120), as: UTF8.self)
+            )
+            if onDecodeFailure() {
+                Log.stream.warning("Dropped \(Self.failureWarningThreshold) consecutive SSE frames; server event schema may have changed. Payload prefix: \(summary, privacy: .public)")
+            } else {
+                Log.stream.debug("dropped undecodable SSE frame (\(summary, privacy: .public))")
+            }
+            return
+        }
+        callbacks.noteDecoded()
         Performance.signposter.emitEvent("SSE.frame.decoded", "type=\(event.type)")
         DispatchQueue.main.async {
             callbacks.deliver(event, expectedGeneration: generation)
