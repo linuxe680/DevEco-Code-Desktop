@@ -90,8 +90,8 @@ enum ProviderAuthService {
     nonisolated static func ensureCredentialAvailableToServer() {
         guard let defaultSource = legacyCredentialFileURL(),
               let xdgSource = xdgCredentialFileURL(),
-              let target = serverCredentialFileURL(),
-              !credentialFileHasCredential(target) else { return }
+              let target = serverCredentialFileURL() else { return }
+        guard !credentialFileHasCredential(target) else { return }
         let source: URL
         if credentialFileHasCredential(defaultSource) {
             source = defaultSource
@@ -100,11 +100,34 @@ enum ProviderAuthService {
         } else {
             return
         }
-        try? FileManager.default.createDirectory(
-            at: target.deletingLastPathComponent(),
-            withIntermediateDirectories: true
+        _ = copyCredentialIfNeeded(from: source, to: target)
+    }
+
+    /// Replaces an existing target only when it holds no credential. A
+    /// truncated or half-written `auth.json` used to block `copyItem` (which
+    /// fails when the destination exists), and the swallowed error left the
+    /// user signed out with a valid legacy credential on disk. The copy goes
+    /// through a sibling temp file so a failure cannot leave a partial target.
+    nonisolated static func copyCredentialIfNeeded(from source: URL, to target: URL) -> Bool {
+        guard !credentialFileHasCredential(target) else { return true }
+        guard credentialFileHasCredential(source) else { return false }
+        let fm = FileManager.default
+        let directory = target.deletingLastPathComponent()
+        let temp = directory.appendingPathComponent(
+            ".auth.json.tmp-\(UUID().uuidString)"
         )
-        try? FileManager.default.copyItem(at: source, to: target)
+        do {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            try fm.copyItem(at: source, to: temp)
+            if fm.fileExists(atPath: target.path) {
+                try fm.removeItem(at: target)
+            }
+            try fm.moveItem(at: temp, to: target)
+            return true
+        } catch {
+            try? fm.removeItem(at: temp)
+            return false
+        }
     }
 
     private nonisolated static func credentialFileHasCredential(_ url: URL) -> Bool {

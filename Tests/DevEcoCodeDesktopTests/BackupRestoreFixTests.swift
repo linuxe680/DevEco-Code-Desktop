@@ -61,4 +61,16 @@ final class BackupRestoreFixTests: XCTestCase {
         server.endDataTransfer()
         XCTAssertFalse(server.isRestoringData)
     }
+
+    /// Overlapping transfers must be balanced: the first one finishing may
+    /// not release the gate while the second still owns the data directory.
+    func testOverlappingDataTransfersKeepGateHeldUntilAllEnd() {
+        let server = ServerManager()
+        server.beginDataTransfer()
+        server.beginDataTransfer()
+        server.endDataTransfer()
+        XCTAssertTrue(server.isRestoringData)
+        server.endDataTransfer()
+        XCTAssertFalse(server.isRestoringData)
+    }
 }

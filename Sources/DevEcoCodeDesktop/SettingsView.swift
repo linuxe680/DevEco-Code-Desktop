@@ -846,7 +846,9 @@ private struct ServerSettingsPane: View {
                 ) {
                     HStack {
                         Button(NSLocalizedString("Backup Now…", comment: "")) { backupPanel() }
+                            .disabled(server.isRestoringData)
                         Button(NSLocalizedString("Restore from Backup…", comment: "")) { restorePanel() }
+                            .disabled(server.isRestoringData)
                         Spacer()
                     }
                     if let status = backupStatus {
@@ -1155,6 +1157,7 @@ private struct ServerSettingsPane: View {
             task.terminate()
             Thread.sleep(forTimeInterval: 0.2)
             if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+            task.waitUntilExit()
             return (124, "", "Timed out after \(Int(timeout))s")
         }
         let stdout = (try? String(contentsOf: outputURL, encoding: .utf8)) ?? ""
@@ -1179,6 +1182,9 @@ private struct ServerSettingsPane: View {
     }
 
     private func backupPanel() {
+        // A second backup/restore started while one owns the data directory
+        // would race its stop/swap/start sequence and release the gate early.
+        guard !server.isRestoringData else { return }
         let panel = NSSavePanel()
         let stamp = DateFormatter.timestamp()
         panel.nameFieldStringValue = "deveco-backup-\(stamp).zip"
@@ -1186,6 +1192,9 @@ private struct ServerSettingsPane: View {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         backupStatus = NSLocalizedString("Backing up…", comment: "")
+        // Claim the gate synchronously before yielding, so a quick second
+        // click cannot slip past the guard before the Task begins.
+        server.beginDataTransfer()
         let server = server
         Task {
             // `ditto` must not snapshot a live server: `deveco serve` writes
@@ -1195,7 +1204,6 @@ private struct ServerSettingsPane: View {
             // with the lifecycle gate held throughout. Without the gate a
             // foreground `start()` (app activation, status re-probe) can boot
             // a server between `stopAndWait()` and `ditto`.
-            await MainActor.run { server.beginDataTransfer() }
             await server.stopAndWait()
             do {
                 try await Task.detached(priority: .userInitiated) {
@@ -1225,6 +1233,7 @@ private struct ServerSettingsPane: View {
     }
 
     private func restorePanel() {
+        guard !server.isRestoringData else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -1242,13 +1251,14 @@ private struct ServerSettingsPane: View {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         backupStatus = NSLocalizedString("Restoring…", comment: "")
+        // Hold the lifecycle gate across the whole swap: a start() that slips
+        // in between stopAndWait() and the directory move would recreate an
+        // empty data directory and break the restore (with the old data
+        // orphaned as an unreferenced backup folder). Claim it before the
+        // Task yields so another transfer cannot enter the same window.
+        server.beginDataTransfer()
         let server = server
         Task {
-            // Hold the lifecycle gate across the whole swap: a start() that
-            // slips in between stopAndWait() and the directory move would
-            // recreate an empty data directory and break the restore (with
-            // the old data orphaned as an unreferenced backup folder).
-            await MainActor.run { server.beginDataTransfer() }
             // Wait for the old server group to actually exit before swapping
             // the data directory; a live server may still hold its files.
             await server.stopAndWait()

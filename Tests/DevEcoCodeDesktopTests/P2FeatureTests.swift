@@ -214,6 +214,39 @@ final class P2FeatureTests: XCTestCase {
         XCTAssertEqual(store.selectedModel, "prov/live")
     }
 
+    /// The server-remembered session model is a fallback, not a user pick:
+    /// applying it must not persist it, so a later server change still wins.
+    func testServerRememberedModelDoesNotBecomeExplicitLocalPick() {
+        let previous = AppSettings.sessionModels
+        AppSettings.sessionModels = [:]
+        defer { AppSettings.sessionModels = previous }
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+
+        store.applyServerModelIfUnpicked("prov/one", for: "s1")
+        XCTAssertEqual(store.selectedModel, "prov/one")
+        XCTAssertNil(AppSettings.sessionModels["s1"])
+
+        store.applyServerModelIfUnpicked("prov/two", for: "s1")
+        XCTAssertEqual(store.selectedModel, "prov/two")
+        XCTAssertNil(AppSettings.sessionModels["s1"])
+    }
+
+    /// An explicit per-session pick still takes precedence over the server's
+    /// remembered model.
+    func testExplicitLocalPickBeatsServerRememberedModel() {
+        let previous = AppSettings.sessionModels
+        AppSettings.sessionModels = [:]
+        defer { AppSettings.sessionModels = previous }
+        let store = SessionStore()
+        store.selectedSessionID = "s1"
+        store.selectedModel = "prov/local"
+
+        store.applyServerModelIfUnpicked("prov/server", for: "s1")
+        XCTAssertEqual(store.selectedModel, "prov/local")
+        XCTAssertEqual(AppSettings.sessionModels["s1"], "prov/local")
+    }
+
     func testPartialModelCatalogDoesNotResetPersistedPick() {
         let previous = AppSettings.sessionModels
         AppSettings.sessionModels = ["s1": "opencode/kept"]

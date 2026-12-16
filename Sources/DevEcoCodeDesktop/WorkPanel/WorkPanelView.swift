@@ -271,6 +271,10 @@ private struct WorkPanelFilesView: View {
     /// file must not overwrite the one the user is now looking at.
     @State private var previewPath: String?
     @State private var isLoading = false
+    /// Bumped per load so a slower request for the same folder cannot clear
+    /// the spinner while a newer request is still in flight.
+    @State private var loadGeneration = 0
+    @State private var loadedPath = ""
 
     private var resolvedProjectPath: String {
         if let directory = store.currentDirectory, !directory.isEmpty {
@@ -330,6 +334,8 @@ private struct WorkPanelFilesView: View {
                         .onTapGesture {
                             guard canNavigateToEntry else { return }
                             if entry.isDirectory {
+                                preview = nil
+                                previewPath = nil
                                 path = entry.path
                                 Task { await load() }
                             } else {
@@ -377,19 +383,29 @@ private struct WorkPanelFilesView: View {
             entries = []
             preview = nil
             previewPath = nil
+            loadedPath = ""
             Task { await load() }
         }
     }
 
     private func load() async {
         guard let api = store.apiForTools else { return }
+        loadGeneration &+= 1
+        let token = loadGeneration
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if loadGeneration == token { isLoading = false }
+        }
         let directory = resolvedProjectPath
         if path.isEmpty { path = directory }
         let requestedPath = path
+        if requestedPath != loadedPath {
+            preview = nil
+            previewPath = nil
+        }
         do {
             guard FileManager.default.fileExists(atPath: directory) else {
+                guard loadGeneration == token else { return }
                 entries = []
                 preview = nil
                 store.setToolError(NSLocalizedString("Project folder is unavailable.", comment: ""))
@@ -402,13 +418,14 @@ private struct WorkPanelFilesView: View {
                     workspace: nil
                 ).merging(["path": path]) { _, new in new }
             )
-            guard path == requestedPath else { return }
+            guard path == requestedPath, loadGeneration == token else { return }
             entries = response.data.sorted {
                 if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
                 return $0.path.localizedStandardCompare($1.path) == .orderedAscending
             }
+            loadedPath = requestedPath
         } catch {
-            guard path == requestedPath else { return }
+            guard path == requestedPath, loadGeneration == token else { return }
             store.setToolError(UserFacingError.message(error))
         }
     }
@@ -458,8 +475,16 @@ private struct WorkPanelFilesView: View {
 
 private struct WorkPanelVCSView: View {
     @EnvironmentObject var store: SessionStore
-    @State private var selectedPatch: VcsDiff?
+    @State private var selectedPatchFile: String?
     @State private var confirmingApply = false
+
+    /// Resolve the selected file's patch from the latest VCS snapshot. Storing
+    /// a copy of `VcsDiff` let Apply send a stale patch after a refresh
+    /// regenerated the diff for the same file.
+    private var selectedPatch: VcsDiff? {
+        guard let selectedPatchFile else { return nil }
+        return store.vcsDiffs.first { $0.file == selectedPatchFile }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -499,7 +524,7 @@ private struct WorkPanelVCSView: View {
                             .foregroundStyle(.secondary)
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { selectedPatch = store.vcsDiffs.first { $0.file == item.file } }
+                    .onTapGesture { selectedPatchFile = item.file }
                 }
                 .listStyle(.plain)
             }
@@ -534,7 +559,7 @@ private struct WorkPanelVCSView: View {
         // A patch selected for the previous session would keep its Apply
         // button aimed at a diff the new session never produced.
         .onChange(of: store.selectedSessionID) { _ in
-            selectedPatch = nil
+            selectedPatchFile = nil
             confirmingApply = false
             Task { await store.loadVCS() }
         }

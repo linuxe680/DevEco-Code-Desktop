@@ -732,18 +732,28 @@ final class SessionStore: ObservableObject {
     @Published private(set) var composerFocusToken = UUID()
 
     func requestComposerFocus() { composerFocusToken = UUID() }
+    /// Suppresses persistence while the store itself restores a pick (launch,
+    /// session switch, server-remembered model). Only an explicit user pick
+    /// should become an entry in `modelsBySession`; otherwise a restored
+    /// fallback gets frozen as a local pick and later server updates stop
+    /// applying.
+    private var isApplyingProgrammaticModel = false
     @Published var selectedModel: String? {
         didSet {
             if oldValue != selectedModel {
                 selectedVariant = nil
             }
-            stashModelForSelectedSession()
+            if !isApplyingProgrammaticModel {
+                stashModelForSelectedSession()
+            }
         }
     }
     /// Reasoning-effort style variant for the selected model (nil = default).
     @Published var selectedVariant: String? {
         didSet {
-            stashVariantForSelectedSession()
+            if !isApplyingProgrammaticModel {
+                stashVariantForSelectedSession()
+            }
         }
     }
     /// DevEco Code agent/mode for the selected session (build, plan, goal, ask…).
@@ -1126,6 +1136,9 @@ final class SessionStore: ObservableObject {
     /// Guard so repeated snapshot flushes cannot stack up: `loadMessages()`
     /// is called from SSE, fallback polling, and connect refresh at once.
     private var messageLoadTasks: [String: Task<Void, Never>] = [:]
+    /// Identifies the latest visible-transcript load so a cancelled request's
+    /// defer cannot clear the spinner while its replacement is still running.
+    private var selectedMessageLoadGeneration = 0
     /// A single huge part can still hold tens of MB before it is flushed.
     /// Bound the buffered tail so a runaway server event cannot allocate
     /// without limit.
@@ -1202,7 +1215,7 @@ final class SessionStore: ObservableObject {
             let stored = modelsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
                 ?? sessions.first(where: { $0.id == id })?.model?.modelID
                 ?? (AppSettings.defaultSessionModel.isEmpty ? nil : AppSettings.defaultSessionModel)
-            selectedModel = stored
+            applySelectedModel(stored)
             selectedVariant = variantsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
             selectedAgent = agentsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
             draft = draftsBySession[id] ?? ""
@@ -1309,7 +1322,7 @@ final class SessionStore: ObservableObject {
         eventStream.connect(baseURL: baseURL)
         if selectedModel == nil {
             let preferred = AppSettings.defaultSessionModel
-            if !preferred.isEmpty { selectedModel = preferred }
+            if !preferred.isEmpty { applySelectedModel(preferred) }
         }
         Task { await refresh() }
         Task { await refreshPendingRequests() }
@@ -1621,12 +1634,11 @@ final class SessionStore: ObservableObject {
             // model the server remembered for it. Re-apply that after refresh
             // so reopening the app does not silently fall back to the global
             // default (the user reported this as "model not saved").
-            if let id = selectedSessionID,
-               modelsBySession[id] == nil,
-               let serverModel = sessions.first(where: { $0.id == id })?.model?.modelID,
-               !serverModel.isEmpty,
-               selectedModel != serverModel {
-                selectedModel = serverModel
+            if let id = selectedSessionID {
+                applyServerModelIfUnpicked(
+                    sessions.first(where: { $0.id == id })?.model?.modelID,
+                    for: id
+                )
             }
             // A selected session that is missing from this snapshot keeps the
             // selection and composer draft: the list can be briefly short
@@ -1949,7 +1961,7 @@ final class SessionStore: ObservableObject {
         let restoredModel = resolvedModel(storedModel)
             ?? resolvedModel(sessions.first(where: { $0.id == id })?.model?.modelID)
             ?? resolvedModel(globalDefault)
-        selectedModel = restoredModel
+        applySelectedModel(restoredModel)
         selectedVariant = restoredVariant
         selectedAgent = agentsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
         Task { await loadMessages() }
@@ -1964,6 +1976,26 @@ final class SessionStore: ObservableObject {
         guard let id = selectedSessionID else { return }
         modelsBySession[id] = selectedModel ?? ""
         AppSettings.sessionModels = modelsBySession
+    }
+
+    /// Assigns a model the store computed itself (restored session pick,
+    /// app/server default, or server-remembered session model) without
+    /// recording it as an explicit local choice.
+    private func applySelectedModel(_ model: String?) {
+        isApplyingProgrammaticModel = true
+        selectedModel = model
+        isApplyingProgrammaticModel = false
+    }
+
+    /// Applies the server's remembered model only while the selected session
+    /// still has no explicit local pick. Testable entry point for the
+    /// `refresh()` rule.
+    func applyServerModelIfUnpicked(_ serverModel: String?, for sessionID: String) {
+        guard sessionID == selectedSessionID,
+              modelsBySession[sessionID] == nil,
+              let serverModel, !serverModel.isEmpty,
+              selectedModel != serverModel else { return }
+        applySelectedModel(serverModel)
     }
 
     /// Returns a usable model id: the requested one when the server still
@@ -2462,13 +2494,23 @@ final class SessionStore: ObservableObject {
     private func loadMessagesUncoalesced(sessionID id: String) async {
         guard let api else { return }
         let generation = connectionGeneration
-        if id == selectedSessionID { isLoadingMessages = true }
+        var selectedToken: Int?
+        if id == selectedSessionID {
+            selectedMessageLoadGeneration &+= 1
+            selectedToken = selectedMessageLoadGeneration
+            isLoadingMessages = true
+        }
         // Visibility is re-evaluated when the response lands, not here: a
         // background snapshot started before the user selected this session
         // would otherwise only warm the cache, leaving the visible transcript
-        // empty and the loading spinner on forever.
+        // empty and the loading spinner on forever. Only the latest visible
+        // load may clear the spinner; a cancelled request from before a
+        // reconnect finishing late must not hide the replacement's spinner.
         defer {
-            if id == selectedSessionID { isLoadingMessages = false }
+            if id == selectedSessionID,
+               selectedToken == nil || selectedToken == selectedMessageLoadGeneration {
+                isLoadingMessages = false
+            }
         }
         do {
             let fetched: [MessageRecord] = try await api.get("session/\(id)/message")

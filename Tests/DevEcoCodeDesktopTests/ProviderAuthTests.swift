@@ -137,4 +137,70 @@ final class ProviderAuthTests: XCTestCase {
             1
         )
     }
+
+    func testCorruptServerCredentialIsReplacedByValidLegacyCredential() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("deveco-auth-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("legacy/auth.json")
+        let target = root.appendingPathComponent("server/deveco/auth.json")
+        try FileManager.default.createDirectory(
+            at: source.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: target.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let valid = Data("[{\"id\":\"deveco\",\"access\":\"token\"}]".utf8)
+        try valid.write(to: source)
+        try Data("{not-json".utf8).write(to: target)
+
+        XCTAssertTrue(ProviderAuthService.copyCredentialIfNeeded(from: source, to: target))
+        XCTAssertEqual(try Data(contentsOf: target), valid)
+    }
+
+    func testValidServerCredentialIsNeverOverwritten() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("deveco-auth-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("legacy/auth.json")
+        let target = root.appendingPathComponent("server/deveco/auth.json")
+        try FileManager.default.createDirectory(
+            at: source.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: target.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let newer = Data("[{\"id\":\"deveco\",\"access\":\"server\"}]".utf8)
+        try Data("[{\"id\":\"deveco\",\"access\":\"legacy\"}]".utf8).write(to: source)
+        try newer.write(to: target)
+
+        XCTAssertTrue(ProviderAuthService.copyCredentialIfNeeded(from: source, to: target))
+        XCTAssertEqual(try Data(contentsOf: target), newer)
+    }
+
+    func testInvalidSourceLeavesTargetAlone() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("deveco-auth-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("legacy/auth.json")
+        let target = root.appendingPathComponent("server/deveco/auth.json")
+        try FileManager.default.createDirectory(
+            at: source.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: target.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let corrupt = Data("[]".utf8)
+        try corrupt.write(to: source)
+        try corrupt.write(to: target)
+
+        XCTAssertFalse(ProviderAuthService.copyCredentialIfNeeded(from: source, to: target))
+        XCTAssertEqual(try Data(contentsOf: target), corrupt)
+    }
 }

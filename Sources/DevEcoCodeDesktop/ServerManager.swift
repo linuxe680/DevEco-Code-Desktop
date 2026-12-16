@@ -132,9 +132,23 @@ final class ServerManager: ObservableObject {
     @Published private(set) var isRestoringData = false
 
     /// Called by the Settings restore flow for the whole stop → swap → boot
-    /// window; `start()` refuses to boot while it is held.
-    func beginDataTransfer() { isRestoringData = true }
-    func endDataTransfer() { isRestoringData = false }
+    /// window; `start()` refuses to boot while it is held. Balanced so two
+    /// overlapping transfers cannot release the gate for each other.
+    private var dataTransferDepth = 0
+
+    func beginDataTransfer() {
+        dataTransferDepth += 1
+        isRestoringData = true
+    }
+
+    func endDataTransfer() {
+        guard dataTransferDepth > 0 else {
+            isRestoringData = false
+            return
+        }
+        dataTransferDepth -= 1
+        isRestoringData = dataTransferDepth > 0
+    }
 
     /// Proactively checks whether the deveco CLI is installed, independently of
     /// the auto-start setting and before any start attempt. Resolution can
@@ -196,6 +210,21 @@ final class ServerManager: ObservableObject {
     /// Identity of the current `terminationTaskCompleting`, so a stale waiter
     /// cannot clear the property after a newer stop replaced the task.
     private var terminationToken = 0
+
+    /// Registers a detached reaper and clears the reference once it finishes,
+    /// unless a newer reaper replaced it first. Bumping the token here also
+    /// covers crash reapers, not just `stop()`.
+    private func trackTerminationTask(_ task: Task<Void, Never>) {
+        terminationToken &+= 1
+        let token = terminationToken
+        terminationTaskCompleting = task
+        Task { @MainActor [weak self] in
+            await task.value
+            guard let self, self.terminationToken == token,
+                  self.terminationTaskCompleting != nil else { return }
+            self.terminationTaskCompleting = nil
+        }
+    }
     private var startupActivity: NSObjectProtocol?
     /// Held from `launchServer` entry until immediately before spawning the
     /// child, so another instance cannot grab the port during log/data setup.
@@ -623,8 +652,6 @@ final class ServerManager: ObservableObject {
             Self.clearStalePIDRecord()
             return
         }
-        terminationToken &+= 1
-        let token = terminationToken
         // 终止整个进程组（deveco 启动器 + Node 服务），避免孤儿进程占端口。
         launched.terminate()
         // `waitUntilExit` reaps the leader and waits for the whole process
@@ -632,8 +659,8 @@ final class ServerManager: ObservableObject {
         // Clearing the PID record here prevents a later escalation from
         // silently leaving a live orphan that no launch can discover.
         let terminationTask = Task.detached(priority: .utility) {
-            // Let the monitor loop finish (cancelled in teardown) so it is not
-            // waiting on the same pid concurrently with us.
+            // Let the monitor loop finish first (cancelled in teardown) so it
+            // does not race us on the same pid.
             await monitor?.value
             await previousTerminationTask?.value
             if launched.waitUntilExit(timeout: 3) {
@@ -645,15 +672,7 @@ final class ServerManager: ObservableObject {
                 }
             }
         }
-        terminationTaskCompleting = terminationTask
-        // Clear the reference once the reaper finishes, unless a newer stop
-        // replaced it in the meantime.
-        Task { @MainActor [weak self] in
-            await terminationTask.value
-            guard let self, self.terminationToken == token,
-                  self.terminationTaskCompleting != nil else { return }
-            self.terminationTaskCompleting = nil
-        }
+        trackTerminationTask(terminationTask)
     }
 
     /// Starts one restart sequence, if none owns the gate already. Every
@@ -1030,7 +1049,7 @@ final class ServerManager: ObservableObject {
                 ServerManager.clearPIDFile(ifMatching: launched.pid)
             }
         }
-        terminationTaskCompleting = terminationTask
+        trackTerminationTask(terminationTask)
         Log.server.error("deveco serve exited unexpectedly")
         // Keep both the marker check and the displayed detail on the same
         // window. The full 20KB tail can still contain "node: No such file"
@@ -1142,6 +1161,9 @@ final class ServerManager: ObservableObject {
             task.terminate()
             Thread.sleep(forTimeInterval: 0.2)
             if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+            // Reap the killed helper before returning so it cannot keep
+            // writing into the staging directory after restore reports failure.
+            task.waitUntilExit()
             throw NSError(domain: domain, code: 124,
                           userInfo: [NSLocalizedDescriptionKey: String(
                             format: NSLocalizedString("ditto timed out after %ds", comment: ""),
