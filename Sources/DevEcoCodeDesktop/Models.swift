@@ -398,16 +398,20 @@ struct MessageInfo: Codable, Equatable {
     let time: MessageTime?
     let sessionID: String?
     let variant: String?
+    /// Raw server error (`{name, data:{message}}`). Snapshot loads must be
+    /// able to reconstruct a failure after the SSE event is long gone.
+    let error: JSONValue?
 
     enum CodingKeys: String, CodingKey {
         case id, role, cost, tokens, time, sessionID, variant
         case modelID
         case providerID
+        case error
     }
 
     init(id: String, role: String, modelID: String? = nil, providerID: String? = nil,
          cost: Double? = nil, tokens: MessageTokens? = nil, time: MessageTime? = nil,
-         sessionID: String? = nil, variant: String? = nil) {
+         sessionID: String? = nil, variant: String? = nil, error: JSONValue? = nil) {
         self.id = id
         self.role = role
         self.modelID = modelID
@@ -417,6 +421,7 @@ struct MessageInfo: Codable, Equatable {
         self.time = time
         self.sessionID = sessionID
         self.variant = variant
+        self.error = error
     }
 
     init(from decoder: Decoder) throws {
@@ -434,6 +439,7 @@ struct MessageInfo: Codable, Equatable {
         time = try container.decodeIfPresent(MessageTime.self, forKey: .time)
         sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID)
         variant = try container.decodeIfPresent(String.self, forKey: .variant)
+        error = try container.decodeIfPresent(JSONValue.self, forKey: .error)
     }
 
     /// Wall-clock time spent on this assistant turn.
@@ -1069,6 +1075,66 @@ struct UserQuestionInfo: Codable, Identifiable {
     let custom: Bool?
 
     var id: String { question }
+
+    private enum CodingKeys: String, CodingKey {
+        case question, header, options, details, custom
+        case multiple
+        case multiSelect
+        case multi_select
+        case maxSelections
+    }
+
+    init(
+        question: String,
+        header: String,
+        options: [UserQuestionOption],
+        multiple: Bool?,
+        details: String?,
+        custom: Bool?
+    ) {
+        self.question = question
+        self.header = header
+        self.options = options
+        self.multiple = multiple
+        self.details = details
+        self.custom = custom
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        question = try container.decode(String.self, forKey: .question)
+        header = try container.decode(String.self, forKey: .header)
+        options = try container.decode([UserQuestionOption].self, forKey: .options)
+        details = try container.decodeIfPresent(String.self, forKey: .details)
+        custom = try container.decodeIfPresent(Bool.self, forKey: .custom)
+
+        let maxSelections = try container.decodeIfPresent(Int.self, forKey: .maxSelections)
+        let decodedMultiple = try container.decodeIfPresent(Bool.self, forKey: .multiple)
+        let decodedMultiSelect = try container.decodeIfPresent(Bool.self, forKey: .multiSelect)
+        let decodedSnakeCase = try container.decodeIfPresent(Bool.self, forKey: .multi_select)
+        multiple = decodedMultiple ?? decodedMultiSelect ?? decodedSnakeCase
+            ?? maxSelections.map { $0 > 1 }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(question, forKey: .question)
+        try container.encode(header, forKey: .header)
+        try container.encode(options, forKey: .options)
+        try container.encodeIfPresent(multiple, forKey: .multiple)
+        try container.encodeIfPresent(details, forKey: .details)
+        try container.encodeIfPresent(custom, forKey: .custom)
+    }
+
+    var allowsMultipleSelection: Bool {
+        if let multiple { return multiple }
+        // Some deveco builds omit `multiSelect` from the pending-question
+        // payload and only mark it in the prompt. Keep that common case from
+        // silently degrading into a radio list; an explicit false still wins.
+        let prompt = "\(header) \(question)".lowercased()
+        let markers = ["多选", "可多选", "multi-select", "multiselect", "multiple choice", "select all that apply"]
+        return markers.contains { prompt.contains($0) }
+    }
 }
 
 /// One pending "the agent asks the user" request.
@@ -1080,7 +1146,11 @@ struct UserQuestionRequest: Identifiable, Decodable {
 
 /// Unsubmitted answers for one question request. Keyed by request id so a
 /// reused SwiftUI card can never inherit choices from a previous ask.
-struct QuestionDraft {
+///
+/// This is a separate observable object on purpose: a tap mutates only the
+/// question card. Publishing on `SessionStore` repainted the whole transcript
+/// and made each selection feel several seconds late in a long session.
+final class QuestionDraft: ObservableObject {
     var selections: [Int: [String]] = [:]
     var customAnswers: [Int: String] = [:]
 }
@@ -1105,7 +1175,7 @@ enum QuestionCardState {
             let custom = draft.customAnswers[index]?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !custom.isEmpty else { return picked }
-            if question.multiple == true {
+            if question.allowsMultipleSelection {
                 return picked + [custom]
             }
             return [custom]
@@ -1185,6 +1255,15 @@ struct ProductAgreement: Codable {
     let privacyUrl: String?
     let accepted: Bool?
     let acceptedAt: Double?
+    let upload: ProductAgreementUpload?
+}
+
+struct ProductAgreementUpload: Codable {
+    let state: String?
+    let revision: String?
+    let lastAttemptAt: Double?
+    let uploadedAt: Double?
+    let error: String?
 }
 
 /// GET /api/permission/saved — every "Always allow" rule, revocable.
@@ -1323,7 +1402,7 @@ enum APIError: LocalizedError {
 /// heuristic (status code first, then message keywords) because deveco
 /// forwards provider errors as free-form text.
 enum FailureKind: String, Equatable {
-    case auth, quota, modelUnavailable, notFound, network, server, aborted, unknown
+    case auth, quota, modelUnavailable, notFound, network, server, aborted, agreementPending, unknown
 
     static func classify(_ message: String, statusCode: Int? = nil) -> FailureKind {
         let text = message.lowercased()
@@ -1405,6 +1484,7 @@ enum FailureKind: String, Equatable {
         case .network: return NSLocalizedString("Network problem", comment: "")
         case .server: return NSLocalizedString("Server error", comment: "")
         case .aborted: return NSLocalizedString("Stopped", comment: "")
+        case .agreementPending: return NSLocalizedString("Agreement sync pending", comment: "")
         case .unknown: return NSLocalizedString("Something went wrong", comment: "")
         }
     }
@@ -1426,6 +1506,11 @@ enum FailureKind: String, Equatable {
             return NSLocalizedString("A provider or server hiccup — retrying usually fixes it.", comment: "")
         case .aborted:
             return NSLocalizedString("The generation was stopped.", comment: "")
+        case .agreementPending:
+            return NSLocalizedString(
+                "The agreement was accepted, but the server has not finished syncing it. Complete the server-side agreement sync, then retry.",
+                comment: ""
+            )
         case .unknown:
             return NSLocalizedString("If it keeps failing, copy the diagnostics from Settings → Server.", comment: "")
         }
@@ -1440,6 +1525,7 @@ enum FailureKind: String, Equatable {
         case .network: return "wifi.exclamationmark"
         case .server: return "server.rack"
         case .aborted: return "stop.circle"
+        case .agreementPending: return "doc.text.magnifyingglass"
         case .unknown: return "exclamationmark.triangle"
         }
     }

@@ -18,6 +18,10 @@ final class EventStream: NSObject, URLSessionDataDelegate {
 
     private var session: URLSession?
     private var task: URLSessionDataTask?
+    /// Distinguishes a real connection that was later shut down from the
+    /// pre-connect state used by direct delegate tests. Once a stream has
+    /// connected, callbacks from any task other than the current one are stale.
+    private var hasConnected = false
     private var buffer = Data()
     /// Bytes already scanned with no terminator found. Keeps long, fragmented
     /// frames from being rescanned from byte zero on every network chunk.
@@ -114,6 +118,7 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     /// tearing down and rebuilding the stream when SwiftUI re-emits the same
     /// baseURL after an unrelated ServerManager state change.
     var isConnected: Bool { task != nil }
+    var currentTaskForTesting: URLSessionDataTask? { task }
 
     fileprivate static func makeStalledCheckTimer() -> DispatchSourceTimer {
         let timer = DispatchSource.makeTimerSource(queue: .main)
@@ -161,6 +166,7 @@ final class EventStream: NSObject, URLSessionDataDelegate {
 
     func connect(baseURL: URL) {
         disconnect()
+        hasConnected = true
         callbacks.update(onEvent: onEvent, generation: streamGeneration)
         ensureStalledCheck()
         let configuration = URLSessionConfiguration.default
@@ -229,6 +235,7 @@ final class EventStream: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if hasConnected, self.task !== dataTask { return }
         lastReceiveDate = Date()
         isReceivingHeartbeats = true
         ingest(data)
@@ -243,6 +250,10 @@ final class EventStream: NSObject, URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
+        if hasConnected, self.task !== dataTask {
+            completionHandler(.cancel)
+            return
+        }
         guard let http = response as? HTTPURLResponse else {
             completionHandler(.allow)
             return

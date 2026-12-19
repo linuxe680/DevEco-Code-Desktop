@@ -15,7 +15,7 @@ struct ChatView: View {
     /// Codex renders chat at roughly 42–46rem. The composer and transcript
     /// share one column; 736px keeps paragraphs readable while matching the
     /// centered input width used by the desktop client.
-    private let contentMaxWidth: CGFloat = 672
+    private let contentMaxWidth: CGFloat = 760
     /// Stable scroll target for the inline failure card at the transcript tail.
     private static let inlineErrorAnchor = "inline-error-anchor"
 
@@ -38,6 +38,8 @@ struct ChatView: View {
     @State private var transcriptFitsViewport = false
     /// Scroll position as a fraction of the scrollable content height.
     @State private var transcriptScrollProgress: CGFloat = 0
+    @State private var isOverviewHovered = false
+    @State private var isOverviewDragging = false
 
     /// The most recent tool part still running, for the sticky activity bar.
     /// (Kept as a standalone helper the activity bar subview calls; ChatView's
@@ -51,14 +53,15 @@ struct ChatView: View {
     /// while ChatView only needs a stable reference for key handling. Using
     /// @StateObject here made every palette publish invalidate ChatView.
     @State private var paletteModel = ComposerPaletteModel()
-    @StateObject private var transcriptDetail = TranscriptDetailCoordinator()
     @State private var focusTrigger = 0
     @State private var searchQuery = ""
     @State private var searchMatchIndex = 0
+    @StateObject private var messageActions = MessageActionsCoordinator()
     @State private var searchJumpTick = 0
     /// Measured height of the queued-prompt strip (0 when it is hidden).
     @State private var queuedStripHeight: CGFloat = 0
     @FocusState private var searchFocused: Bool
+    @StateObject private var transcriptDetail = TranscriptDetailCoordinator()
     @State private var dragHover = false
     @State private var showModelPicker = false
     @State private var modelQuery = ""
@@ -700,6 +703,7 @@ struct ChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             MessageBubble(
                 message: row.message,
+                selectionID: row.message.id,
                 isStreaming: StreamRenderText.shouldTypewrite(
                     row.message,
                     isSending: store.isSending,
@@ -732,7 +736,18 @@ struct ChatView: View {
                 // on a font-size change while skipping rows whose inputs are equal
                 // (a keystroke then costs O(1) per unchanged bubble, not a body
                 // re-evaluation).
-                chatFontSize: AppSettings.chatFontSize
+                chatFontSize: AppSettings.chatFontSize,
+                showsActions: !StreamRenderText.shouldTypewrite(
+                    row.message,
+                    isSending: store.isSending,
+                    isLast: row.message.id == store.messages.last?.id
+                ) && messageActions.hoveredMessageID == row.message.id,
+                onHoverChanged: { inside in
+                    messageActions.setHover(inside, for: row.message.id)
+                },
+                onRowDisappear: { [weak messageActions] in
+                    messageActions?.clearHover(for: row.message.id)
+                }
             )
             .equatable()
             .id(row.message.id)
@@ -1432,6 +1447,9 @@ struct ChatView: View {
                         isNearBottom = near
                         transcriptFitsViewport = fits
                     })
+                    .onHover { inside in
+                        messageActions.setTranscriptHover(inside)
+                    }
                     .background(ScrollProgressTracker { progress in
                         transcriptScrollProgress = progress
                     })
@@ -1445,9 +1463,24 @@ struct ChatView: View {
                 }
                 .overlay(alignment: .trailing) {
                     if !transcriptFitsViewport, !visibleMessages.isEmpty, searchQuery.isEmpty {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.12)) {
+                                isOverviewHovered.toggle()
+                            }
+                        } label: {
+                            Color.clear
+                                .frame(width: 12, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .opacity(0)
+                        .accessibilityLabel(Text(NSLocalizedString("Conversation overview", comment: "")))
                         transcriptOverview(proxy)
                             .padding(.trailing, 8)
                             .transition(.opacity)
+                            .onHover { inside in
+                                isOverviewHovered = inside
+                            }
                     }
                 }
                 .animation(.easeInOut(duration: 0.15), value: isNearBottom)
@@ -1511,6 +1544,7 @@ struct ChatView: View {
                 }
                 .onChange(of: store.selectedSessionID) { _ in
                     transcriptDetail.dismiss()
+                    messageActions.clear()
                     // The scroll view is reused across sessions, so the
                     // previous transcript's offset carries over. A new
                     // session with the same message count never fires the
@@ -1644,7 +1678,7 @@ struct ChatView: View {
                         PermissionCardView(request: request, pendingCount: sessionPermissions.count)
                     }
                     if let request = sessionQuestions.first {
-                        QuestionBanner(request: request)
+                        QuestionBanner(request: request, store: store)
                             // A new ask must not inherit the previous card's
                             // picks: `selections` is keyed by question index,
                             // so without a fresh identity the next request
@@ -1665,9 +1699,6 @@ struct ChatView: View {
             changeSummaryPill
 
             VStack(spacing: 8) {
-                if store.isSending || store.retryInfo != nil {
-                    ComposerActivityStatus()
-                }
                 ComposerPalette(
                     composer: store.composer,
                     model: paletteModel,
@@ -1697,6 +1728,9 @@ struct ChatView: View {
                     .padding(.horizontal, 24)
                 }
                 VStack(spacing: 0) {
+                    if store.isSending || store.retryInfo != nil {
+                        ComposerActivityStatus()
+                    }
                     if !store.attachments.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
@@ -1770,20 +1804,21 @@ struct ChatView: View {
                                   onSend: {
                                       store.send()
                                   })
-                        .padding(.horizontal, 12)
-                        .padding(.top, 4)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
 
                     HStack(spacing: 8) {
                         Button {
                             chooseAttachments()
                         } label: {
                             Image(systemName: "plus")
-                                .font(.system(size: 16, weight: .regular))
+                                .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(.secondary)
-                                .frame(width: 26, height: 26)
+                                .frame(width: 28, height: 28)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .background(Theme.hoverFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .disabled(store.selectedSessionID == nil)
                         .help(NSLocalizedString("Attach files from the project", comment: ""))
 
@@ -1799,14 +1834,14 @@ struct ChatView: View {
                         }
                         ComposerSendButton(composer: store.composer)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 2)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 12)
                 }
                 .background(Theme.composerFill)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .stroke(dragHover ? Color.accentColor : Theme.softStroke, lineWidth: dragHover ? 2 : 1)
                 )
                 .shadow(color: Theme.composerShadow, radius: 0, y: 0)
@@ -1815,8 +1850,8 @@ struct ChatView: View {
                 .frame(maxWidth: contentMaxWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 24)
-                .padding(.top, 8)
-                .padding(.bottom, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 18)
                 .onAppear {
                     if !didAnnounceComposerReady {
                         didAnnounceComposerReady = true
@@ -2100,11 +2135,16 @@ extension ChatView {
     private func transcriptOverview(_ proxy: ScrollViewProxy) -> some View {
         TranscriptOverview(
             messageCount: visibleMessages.count,
-            progress: transcriptScrollProgress
-        ) { progress in
-            guard !visibleMessages.isEmpty else { return }
-            let index = Int((progress * CGFloat(visibleMessages.count - 1)).rounded())
-            proxy.scrollTo(visibleMessages[min(max(0, index), visibleMessages.count - 1)].id, anchor: .top)
-        }
+            progress: transcriptScrollProgress,
+            onScrub: { progress in
+                guard !visibleMessages.isEmpty else { return }
+                let index = Int((progress * CGFloat(visibleMessages.count - 1)).rounded())
+                proxy.scrollTo(visibleMessages[min(max(0, index), visibleMessages.count - 1)].id, anchor: .top)
+            },
+            visible: isOverviewHovered || isOverviewDragging,
+            onDraggingChanged: { dragging in
+                isOverviewDragging = dragging
+            }
+        )
     }
 }

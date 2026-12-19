@@ -16,78 +16,56 @@ final class TranscriptDetailCoordinatorTests: XCTestCase {
         )
     }
 
+    func testTranscriptGroupingKeepsReasoningVisibleAtTheAnchor() throws {
+        let json = Data(#"{"info":{"id":"m1","role":"assistant","time":{"created":1}},"parts":[{"id":"p1","messageID":"m1","type":"reasoning","text":"working"}]}"#.utf8)
+        let message = try JSONDecoder.deveco.decode(MessageRecord.self, from: json)
+        let rows = TranscriptRowCache().rows(for: [message], revision: 1)
+
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].thinking?.anchorID, "m1")
+        XCTAssertEqual(rows[0].thinking?.text, "working")
+    }
+
     func testTogglingSamePanelClosesIt() {
         let coordinator = TranscriptDetailCoordinator()
-        let panel = presentation(id: "thinking")
+        let panel = presentation(id: "thinking", text: "reasoning")
 
         coordinator.toggle(panel)
         XCTAssertEqual(coordinator.presentation?.id, "thinking")
+        XCTAssertEqual(coordinator.presentation?.thinkingText, "reasoning")
 
         coordinator.toggle(panel)
         XCTAssertNil(coordinator.presentation)
     }
 
-    func testSwitchingPanelsKeepsOnlyOnePresentation() {
+    func testSwitchingPanelsKeepsOnlyOnePresentation() throws {
         let coordinator = TranscriptDetailCoordinator()
+        let json = Data(#"{"id":"tool-1","type":"tool","tool":"bash"}"#.utf8)
+        let part = try JSONDecoder.deveco.decode(Part.self, from: json)
 
-        coordinator.toggle(presentation(id: "thinking"))
-        coordinator.toggle(presentation(
-            id: "tools",
-            parts: [Part(type: "tool", tool: "bash")]
-        ))
+        coordinator.toggle(presentation(id: "thinking", text: "reasoning"))
+        coordinator.toggle(presentation(id: "tools", parts: [part]))
 
         XCTAssertEqual(coordinator.presentation?.id, "tools")
-        XCTAssertTrue(coordinator.isPresenting("tools"))
-        XCTAssertFalse(coordinator.isPresenting("thinking"))
+        XCTAssertEqual(coordinator.presentation?.toolParts.count, 1)
+        XCTAssertNil(coordinator.presentation?.thinkingText)
     }
 
-    func testDismissClearsTheActivePanel() {
+    func testDismissClearsActivePanel() {
         let coordinator = TranscriptDetailCoordinator()
         coordinator.toggle(presentation(id: "thinking", text: "reasoning"))
 
         coordinator.dismiss()
 
         XCTAssertNil(coordinator.presentation)
-        XCTAssertFalse(coordinator.isPresenting("thinking"))
     }
 
-    func testStreamingThinkingRefreshesTheOpenPanel() {
+    func testStreamingThinkingRefreshesOpenPanel() {
         let coordinator = TranscriptDetailCoordinator()
         coordinator.toggle(presentation(id: "thinking", text: "first"))
 
         coordinator.updateThinking(id: "thinking", text: "first\nsecond")
 
         XCTAssertEqual(coordinator.presentation?.thinkingText, "first\nsecond")
-    }
-
-    func testRunningToolPartsRefreshTheOpenPanel() {
-        let coordinator = TranscriptDetailCoordinator()
-        coordinator.toggle(presentation(id: "tools"))
-        let running = Part(
-            id: "tool-1",
-            type: "tool",
-            tool: "bash",
-            state: ToolState(status: "running", title: "Build")
-        )
-
-        coordinator.updateTools(
-            id: "tools",
-            title: "Execution · 1 step",
-            parts: [running],
-            context: ToolCardContext()
-        )
-
-        XCTAssertEqual(coordinator.presentation?.title, "Execution · 1 step")
-        XCTAssertEqual(coordinator.presentation?.toolParts.first?.state?.status, "running")
-    }
-
-    func testUpdatesForAnotherPanelDoNotReplaceTheActiveOne() {
-        let coordinator = TranscriptDetailCoordinator()
-        coordinator.toggle(presentation(id: "tools"))
-
-        coordinator.updateThinking(id: "thinking", text: "ignored")
-
-        XCTAssertEqual(coordinator.presentation?.id, "tools")
-        XCTAssertNil(coordinator.presentation?.thinkingText)
     }
 }

@@ -8,6 +8,22 @@ struct TranscriptOverview: View {
     let messageCount: Int
     let progress: CGFloat
     let onScrub: (CGFloat) -> Void
+    var visible = true
+    var onDraggingChanged: ((Bool) -> Void)?
+
+    init(
+        messageCount: Int,
+        progress: CGFloat,
+        onScrub: @escaping (CGFloat) -> Void,
+        visible: Bool = true,
+        onDraggingChanged: ((Bool) -> Void)? = nil
+    ) {
+        self.messageCount = messageCount
+        self.progress = progress
+        self.onScrub = onScrub
+        self.visible = visible
+        self.onDraggingChanged = onDraggingChanged
+    }
 
     @State private var dragProgress: CGFloat?
 
@@ -29,13 +45,15 @@ struct TranscriptOverview: View {
             let height = geometry.size.height
             ZStack(alignment: .top) {
                 Capsule()
-                    .fill(Color.secondary.opacity(0.12))
+                    .fill(Color.secondary.opacity(visible ? 0.12 : 0))
                     .frame(width: 3)
 
                 if tickCount > 1 {
                     ForEach(0..<tickCount, id: \.self) { index in
                         Capsule()
-                            .fill(index == lastTickIndex ? Color.accentColor : Color.secondary.opacity(0.45))
+                            .fill(index == lastTickIndex
+                                  ? Color.accentColor.opacity(visible ? 0.85 : 0)
+                                  : Color.secondary.opacity(visible ? 0.45 : 0))
                             .frame(width: index == lastTickIndex ? 7 : 5, height: 1)
                             .offset(x: index == lastTickIndex ? -2 : -1,
                                     y: height * CGFloat(index) / CGFloat(max(1, tickCount - 1)))
@@ -43,23 +61,29 @@ struct TranscriptOverview: View {
                 }
 
                 Capsule()
-                    .fill(Color.accentColor.opacity(0.85))
+                    .fill(Color.accentColor.opacity(visible ? 0.85 : 0))
                     .frame(width: 5, height: 30)
                     .offset(y: max(0, min(height - 30, height * value)))
             }
             .frame(width: 12, height: height)
             .contentShape(Rectangle())
+            .allowsHitTesting(visible)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
+                        onDraggingChanged?(true)
                         let next = max(0, min(1, gesture.location.y / max(1, height - 30)))
                         dragProgress = next
                         onScrub(next)
                     }
-                    .onEnded { _ in dragProgress = nil }
+                    .onEnded { _ in
+                        dragProgress = nil
+                        onDraggingChanged?(false)
+                    }
             )
         }
         .frame(width: 12)
+        .animation(.easeInOut(duration: 0.12), value: visible)
         .help(NSLocalizedString("Conversation overview", comment: ""))
     }
 
@@ -97,6 +121,8 @@ struct ScrollProgressTracker: NSViewRepresentable {
             observers.forEach { NotificationCenter.default.removeObserver($0) }
             observers.removeAll()
             guard window != nil, let scroll = enclosingScrollView else { return }
+            scroll.hasVerticalScroller = false
+            scroll.hasHorizontalScroller = false
             let clip = scroll.contentView
             clip.postsBoundsChangedNotifications = true
             scroll.documentView?.postsFrameChangedNotifications = true

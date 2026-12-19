@@ -324,13 +324,16 @@ final class SessionStore: ObservableObject {
     }
 
     func questionDraft(for id: String) -> QuestionDraft {
-        questionDrafts[id] ?? QuestionDraft()
+        if let draft = questionDrafts[id] { return draft }
+        let draft = QuestionDraft()
+        questionDrafts[id] = draft
+        return draft
     }
 
-    func updateQuestionDraft(for id: String, _ update: (inout QuestionDraft) -> Void) {
-        var draft = questionDrafts[id] ?? QuestionDraft()
-        update(&draft)
-        questionDrafts[id] = draft
+    func updateQuestionDraft(for id: String, _ update: (QuestionDraft) -> Void) {
+        let draft = questionDraft(for: id)
+        update(draft)
+        draft.objectWillChange.send()
     }
 
     func clearQuestionDraft(for id: String) {
@@ -760,7 +763,9 @@ final class SessionStore: ObservableObject {
     /// nil lets the server use its default agent.
     @Published var selectedAgent: String? {
         didSet {
-            stashAgentForSelectedSession()
+            if !isApplyingProgrammaticModel {
+                stashAgentForSelectedSession()
+            }
         }
     }
     // Internal (not private) so the Diff/VCS methods can live in
@@ -1212,12 +1217,11 @@ final class SessionStore: ObservableObject {
             // Restore the composer pick for the session we reopen on launch.
             // Without this the selection is only in `modelsBySession` and the
             // first render falls back to the server default until a switch.
-            let stored = modelsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
-                ?? sessions.first(where: { $0.id == id })?.model?.modelID
-                ?? (AppSettings.defaultSessionModel.isEmpty ? nil : AppSettings.defaultSessionModel)
-            applySelectedModel(stored)
-            selectedVariant = variantsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
-            selectedAgent = agentsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
+            applySelectedConfiguration(
+                model: restoredModel(for: id),
+                variant: variantsBySession[id].flatMap { $0.isEmpty ? nil : $0 },
+                agent: agentsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
+            )
             draft = draftsBySession[id] ?? ""
         }
         eventStream.onEvent = { [weak self] event in
@@ -1305,7 +1309,15 @@ final class SessionStore: ObservableObject {
         // Switching to another server must drop per-process state (deleted
         // tombstones, run markers, errors, diff/VCS data) just like
         // `retryStreamConnection()` and `disconnect()`.
-        if serverChanged { clearStaleServerState() }
+        if serverChanged {
+            clearStaleServerState()
+            // Pending cards are bound to request ids on the previous server.
+            // Keeping them visible while the new server's refresh is in flight
+            // lets the user answer a request the new process never issued.
+            pendingPermissions = []
+            pendingQuestions = []
+            questionDrafts = [:]
+        }
         api = APIClient(baseURL: baseURL)
         // A snapshot task from the previous server would otherwise be reused
         // by the next loadMessages() call (tasks are coalesced by session id)
@@ -1320,10 +1332,7 @@ final class SessionStore: ObservableObject {
         isReconnecting = false
         streamRejected = false
         eventStream.connect(baseURL: baseURL)
-        if selectedModel == nil {
-            let preferred = AppSettings.defaultSessionModel
-            if !preferred.isEmpty { applySelectedModel(preferred) }
-        }
+        applyDefaultModelOnConnectIfNeeded()
         Task { await refresh() }
         Task { await refreshPendingRequests() }
         Task { await loadBranch() }
@@ -1331,6 +1340,24 @@ final class SessionStore: ObservableObject {
         Task { await loadCommands() }
         Task { await loadAgreement() }
         Task { await syncSavedPermissionsFromServer() }
+    }
+
+    /// Applies the app-wide model only when no explicit per-session choice
+    /// exists. An empty per-session entry is the user's deliberate
+    /// "Server default" pick and must survive a reconnect.
+    func applyDefaultModelOnConnectIfNeeded() {
+        if selectedModel == nil {
+            // An explicit "Server default" pick is stored as an empty entry
+            // for the selected session. Do not let the app-wide default turn
+            // that deliberate choice into a concrete model on reconnect.
+            let explicitlyUsesServerDefault = selectedSessionID.map {
+                modelsBySession[$0] == ""
+            } ?? false
+            let preferred = AppSettings.defaultSessionModel
+            if !explicitlyUsesServerDefault, !preferred.isEmpty {
+                applySelectedModel(preferred)
+            }
+        }
     }
 
     /// Manual recovery from a rejected SSE response (e.g. the user fixed the
@@ -1619,17 +1646,10 @@ final class SessionStore: ObservableObject {
             lastStreamActivityBySession = lastStreamActivityBySession.filter { ids.contains($0.key) }
             unreadSessionIDs.formIntersection(ids)
             inlineErrorsBySession = inlineErrorsBySession.filter { ids.contains($0.key) }
-            // Drop per-session picks for deleted sessions.
-            if !modelsBySession.keys.allSatisfy(ids.contains)
-                || !variantsBySession.keys.allSatisfy(ids.contains)
-                || !agentsBySession.keys.allSatisfy(ids.contains) {
-                modelsBySession = modelsBySession.filter { ids.contains($0.key) }
-                variantsBySession = variantsBySession.filter { ids.contains($0.key) }
-                agentsBySession = agentsBySession.filter { ids.contains($0.key) }
-                AppSettings.sessionModels = modelsBySession
-                AppSettings.sessionVariants = variantsBySession
-                AppSettings.sessionAgents = agentsBySession
-            }
+            // A row missing from one short snapshot may return after a
+            // restart/restore, just like its draft. Explicit deletion already
+            // removes these entries in `applyDeletion`; pruning them here made
+            // a transiently short list silently discard the user's choices.
             // A session that never had an explicit local pick follows the
             // model the server remembered for it. Re-apply that after refresh
             // so reopening the app does not silently fall back to the global
@@ -1853,7 +1873,10 @@ final class SessionStore: ObservableObject {
                 if session.title != localizedTitle {
                     session.title = localizedTitle
                 }
-                sessions.insert(session, at: 0)
+                // `session.created` can arrive over SSE before this POST
+                // returns. Inserting unconditionally would leave two rows
+                // with the same id in the sidebar.
+                upsert(session)
                 select(session.id)
                 selectedSessionIsBlankNewSession = true
                 let defaultAccessMode = AppSettings.defaultAccessMode
@@ -1916,9 +1939,6 @@ final class SessionStore: ObservableObject {
             persistDrafts()
             queuesBySession[old] = queuedPrompts
             attachmentsBySession[old] = attachments
-            modelsBySession[old] = selectedModel ?? ""
-            variantsBySession[old] = selectedVariant ?? ""
-            agentsBySession[old] = selectedAgent ?? ""
             workPanelTabBySession[old] = workPanelTab
             // 切走前保存当前会话的转写，供再次切回时秒显。
             if !messages.isEmpty { cacheMessages(messages, for: old) }
@@ -1950,20 +1970,11 @@ final class SessionStore: ObservableObject {
         //
         // "" entry = user explicitly chose "Server default" for this session;
         // no entry = fall back to the app-wide default model.
-        let restoredVariant = variantsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
-        let globalDefault: String? = {
-            if !AppSettings.defaultSessionModel.isEmpty {
-                return AppSettings.defaultSessionModel
-            }
-            return serverDefaultModel.isEmpty ? nil : serverDefaultModel
-        }()
-        let storedModel = modelsBySession[id].map { $0.isEmpty ? nil : $0 } ?? nil
-        let restoredModel = resolvedModel(storedModel)
-            ?? resolvedModel(sessions.first(where: { $0.id == id })?.model?.modelID)
-            ?? resolvedModel(globalDefault)
-        applySelectedModel(restoredModel)
-        selectedVariant = restoredVariant
-        selectedAgent = agentsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
+        applySelectedConfiguration(
+            model: restoredModel(for: id),
+            variant: variantsBySession[id].flatMap { $0.isEmpty ? nil : $0 },
+            agent: agentsBySession[id].flatMap { $0.isEmpty ? nil : $0 }
+        )
         Task { await loadMessages() }
         Task { await loadTodos() }
         if activeSessionIDs.contains(id), !abortingSessionIDs.contains(id) {
@@ -1976,6 +1987,43 @@ final class SessionStore: ObservableObject {
         guard let id = selectedSessionID else { return }
         modelsBySession[id] = selectedModel ?? ""
         AppSettings.sessionModels = modelsBySession
+    }
+
+    /// Resolves the model shown for a session without turning a computed
+    /// fallback into an explicit local choice. A present-but-empty entry means
+    /// the user deliberately chose "Server default" and must keep overriding
+    /// both the app default and the server's remembered session model.
+    private func restoredModel(for id: String) -> String? {
+        let serverModel = sessions.first(where: { $0.id == id })?.model?.modelID
+        if let stored = modelsBySession[id] {
+            guard !stored.isEmpty else { return nil }
+            return resolvedModel(stored)
+                ?? resolvedModel(serverModel)
+                ?? resolvedModel(globalDefaultModel)
+        }
+        return resolvedModel(serverModel) ?? resolvedModel(globalDefaultModel)
+    }
+
+    private var globalDefaultModel: String? {
+        if !AppSettings.defaultSessionModel.isEmpty {
+            return AppSettings.defaultSessionModel
+        }
+        return serverDefaultModel.isEmpty ? nil : serverDefaultModel
+    }
+
+    /// Applies model/variant/agent values computed by the store itself
+    /// (launch restore or session switch) without persisting them as explicit
+    /// user picks.
+    private func applySelectedConfiguration(
+        model: String?,
+        variant: String?,
+        agent: String?
+    ) {
+        isApplyingProgrammaticModel = true
+        selectedModel = model
+        selectedVariant = variant
+        selectedAgent = agent
+        isApplyingProgrammaticModel = false
     }
 
     /// Assigns a model the store computed itself (restored session pick,
@@ -2443,6 +2491,12 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    #if DEBUG
+    func applyProductAgreementForTesting(_ agreement: ProductAgreement?) {
+        productAgreement = agreement
+    }
+    #endif
+
     /// Accepts the product agreement via the deveco CLI, then re-checks.
     func acceptConsent() async {
         guard !isAcceptingConsent else { return }
@@ -2453,6 +2507,11 @@ final class SessionStore: ObservableObject {
         }.value
         if ok {
             await loadAgreement()
+            guard needsConsent == false else { return }
+            // The blocked request never reached a model. Re-send the exact
+            // prompt after acceptance so the turn completes without asking the
+            // user to notice a vanished error card and press send again.
+            retryLastPrompt()
         } else {
             errorMessage = NSLocalizedString(
                 "Consent failed — run `deveco auth consent --accept` in a terminal.",
@@ -2541,6 +2600,7 @@ final class SessionStore: ObservableObject {
     /// selected mid-request still gets its snapshot.
     private func applyMessageSnapshot(_ fetched: [MessageRecord], sessionID id: String) {
         guard !isDeleted(id) else { return }
+        syncSnapshotErrors(fetched, sessionID: id)
         guard id == selectedSessionID else {
             // 后台快照：只缓存，绝不触碰当前 UI 状态。
             cacheMessages(fetched, for: id)
@@ -2559,6 +2619,12 @@ final class SessionStore: ObservableObject {
         // session is actively streaming: the snapshot can lag a live turn,
         // but a settled session's snapshot is authoritative and must not
         // resurrect a message removed by a revert or another client.
+        var previousPartsByKey: [DeltaKey: Part] = [:]
+        for message in messages {
+            for part in message.parts {
+                previousPartsByKey[DeltaKey(messageID: message.id, partID: part.id)] = part
+            }
+        }
         let fetchedPartIDs = Set(
             fetched.flatMap { message in
                 message.parts.map { DeltaKey(messageID: message.id, partID: $0.id) }
@@ -2581,7 +2647,35 @@ final class SessionStore: ObservableObject {
             }
         }
 
-        messages = fetched
+        // The GET snapshot and SSE deltas race in both directions. A snapshot
+        // can predate already-flushed deltas (so replacing the part would make
+        // text jump backwards), or arrive after deltas were buffered (so
+        // dropping those deltas would lose the newest tail). Reconcile the
+        // three known copies per part before publishing the snapshot.
+        var reconciled = fetched
+        for messageIndex in reconciled.indices {
+            for partIndex in reconciled[messageIndex].parts.indices {
+                let part = reconciled[messageIndex].parts[partIndex]
+                let key = DeltaKey(
+                    messageID: reconciled[messageIndex].id,
+                    partID: part.id
+                )
+                let pending = pendingDeltaByKey[key] ?? ""
+                let localText = (activeSessionIDs.contains(id) || !pending.isEmpty)
+                    ? (previousPartsByKey[key]?.text ?? "")
+                    : ""
+                guard part.text != nil || !localText.isEmpty || !pending.isEmpty else { continue }
+                let merged = Self.reconcileSnapshotText(
+                    snapshot: part.text ?? "",
+                    local: localText,
+                    pending: pending
+                )
+                if part.text != merged {
+                    reconciled[messageIndex].parts[partIndex].text = merged
+                }
+            }
+        }
+        messages = reconciled
         if !supersededParts.isEmpty {
             for item in supersededParts {
                 guard let index = messages.firstIndex(where: { $0.id == item.messageID }),
@@ -2609,11 +2703,78 @@ final class SessionStore: ObservableObject {
                 message.parts.map { DeltaKey(messageID: message.id, partID: $0.id) }
             }
         )
-        for key in pendingDeltaByKey.keys where snapshotPartIDs.contains(key) {
+        let supersededKeys = pendingDeltaByKey.keys.filter { snapshotPartIDs.contains($0) }
+        for key in supersededKeys {
             pendingDeltaByKey.removeValue(forKey: key)
             pendingDeltaAttemptsByKey.removeValue(forKey: key)
         }
         autoTitleFromFirstMessageIfNeeded()
+    }
+
+    /// Combines a server snapshot with text already visible locally and any
+    /// still-buffered deltas. Prefix-compatible values keep the furthest one;
+    /// when the local part is missing, an incremental delta is appended unless
+    /// the snapshot already ends with that prefix.
+    nonisolated static func reconcileSnapshotText(
+        snapshot: String,
+        local: String,
+        pending: String
+    ) -> String {
+        if pending.isEmpty {
+            if local.hasPrefix(snapshot) { return local }
+            if snapshot.hasPrefix(local) { return snapshot }
+            return snapshot
+        }
+        let known = local + pending
+        if snapshot == known { return snapshot }
+        if known.hasPrefix(snapshot) { return known }
+        if snapshot.hasPrefix(known) { return snapshot }
+
+        let pendingCharacters = Array(pending)
+        let maxOverlap = min(snapshot.count, pendingCharacters.count)
+        let overlap = maxOverlap > 0
+            ? longestSuffixPrefixOverlap(
+                snapshotTail: Array(snapshot.suffix(maxOverlap)),
+                pending: pendingCharacters
+            )
+            : 0
+        if overlap > 0 {
+            return snapshot + String(pendingCharacters.dropFirst(overlap))
+        }
+        // With no local copy, pending deltas are incremental additions to the
+        // snapshot's prior value; keep them instead of discarding the tail.
+        return local.isEmpty ? snapshot + pending : snapshot
+    }
+
+    /// KMP prefix-function match: longest prefix of `pending` that is also a
+    /// suffix of `snapshotTail`. Runs in linear time for large tool outputs.
+    private nonisolated static func longestSuffixPrefixOverlap(
+        snapshotTail: [Character],
+        pending: [Character]
+    ) -> Int {
+        guard !snapshotTail.isEmpty, !pending.isEmpty else { return 0 }
+        var prefix = [Int](repeating: 0, count: pending.count)
+        var matched = 0
+        for index in 1..<pending.count {
+            while matched > 0, pending[index] != pending[matched] {
+                matched = prefix[matched - 1]
+            }
+            if pending[index] == pending[matched] {
+                matched += 1
+            }
+            prefix[index] = matched
+        }
+        matched = 0
+        for character in snapshotTail {
+            while matched > 0, character != pending[matched] {
+                matched = prefix[matched - 1]
+            }
+            if character == pending[matched] {
+                matched += 1
+                if matched == pending.count { break }
+            }
+        }
+        return matched
     }
 
     /// Test seam: exercises the cache-vs-paint decision without a live server.
@@ -3707,9 +3868,18 @@ final class SessionStore: ObservableObject {
         if clearQueue {
             setQueue([], for: id)
         }
+        let generation = connectionGeneration
+        let requestAPI = api
         let sequence = beginAbortRequest(id, clearQueue: clearQueue)
-        defer { endAbortRequest(id) }
-        guard let api else {
+        defer {
+            // A reconnect clears the old abort bookkeeping. A late completion
+            // from the old request must not decrement a newer abort state for
+            // the same session id on the replacement connection.
+            if generation == connectionGeneration {
+                endAbortRequest(id)
+            }
+        }
+        guard let api = requestAPI else {
             finishRun(id)
             let isLatest = isLatestAbortRequest(id, sequence: sequence)
             let isLast = (abortRequestsBySession[id]?.pendingCount ?? 0) <= 1
@@ -3722,11 +3892,17 @@ final class SessionStore: ObservableObject {
         do {
             let _: EmptyResponse = try await api.post("session/\(id)/abort", body: nil)
         } catch {
+            guard generation == connectionGeneration, api === self.api else {
+                return AbortOutcome(isLatest: false, latestClearsQueue: clearQueue)
+            }
             let kind = failureKind(for: error)
             if kind != .aborted, !isDeleted(id) {
                 recordSessionFailure(id, message: UserFacingError.message(error), kind: kind)
                 abortFailed = true
             }
+        }
+        guard generation == connectionGeneration, api === self.api else {
+            return AbortOutcome(isLatest: false, latestClearsQueue: clearQueue)
         }
         if abortFailed {
             // The abort request never reached the server (or the server
@@ -4499,19 +4675,15 @@ final class SessionStore: ObservableObject {
             if let error = event.object("error") {
                 let name = error["name"]?.stringValue
                 let message = error["data"]?.objectValue?["message"]?.stringValue
-                errorText = [name, message].compactMap { $0 }.joined(separator: ": ")
-                if let message, message.lowercased().contains("product agreement") || message.contains("auth consent") {
-                    consentGate = true
-                }
+                let candidates = [name, message].compactMap { $0 }
+                errorText = candidates.joined(separator: ": ")
+                consentGate = candidates.contains { Self.isAgreementGateError($0) }
             } else if let message = event.property("error") {
                 errorText = message
-                if message.lowercased().contains("product agreement") || message.contains("auth consent") {
-                    consentGate = true
-                }
+                consentGate = Self.isAgreementGateError(message)
             }
             if consentGate {
-                needsConsent = true
-                Task { await loadAgreement() }
+                handleAgreementGate(errorText: errorText, sessionID: event.property("sessionID"))
             } else if !errorText.isEmpty {
                 // Session-scoped errors show inline in the conversation; server
                 // level ones stay in the global banner. Both get a failure
@@ -4570,6 +4742,95 @@ final class SessionStore: ObservableObject {
         default:
             break
         }
+    }
+
+    /// deveco has shipped two agreement-gate messages: the original
+    /// "product agreement consent required" and the newer "service agreements
+    /// changed". Both mean the same thing — no model call can proceed until the
+    /// user accepts the current terms. Match them in one place so a wording
+    /// change cannot silently fall through to the generic Retry card.
+    private static func isAgreementGateError(_ text: String) -> Bool {
+        let normalized = text.lowercased()
+        return normalized.contains("product agreement")
+            || normalized.contains("service agreement")
+            || normalized.contains("agreements changed")
+            || normalized.contains("auth consent")
+    }
+
+    /// `GET /session/{id}/message` carries `info.error` on failed turns. SSE
+    /// can be missed during reconnect or replay, so snapshots must reconstruct
+    /// the same user-visible state the live event would have produced.
+    private static func messageErrorText(_ info: MessageInfo) -> String? {
+        guard let error = info.error else { return nil }
+        if case .string(let text) = error { return text }
+        guard case .object(let object) = error else { return nil }
+        let name = object["name"]?.stringValue
+        let data = object["data"]?.objectValue
+        let message = data?["message"]?.stringValue
+            ?? data?["error"]?.stringValue
+            ?? object["message"]?.stringValue
+        let parts = [name, message].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ": ")
+    }
+
+    private static func messageErrorIsAgreementGate(_ info: MessageInfo) -> Bool {
+        guard let error = info.error else { return false }
+        if case .string(let text) = error { return isAgreementGateError(text) }
+        guard case .object(let object) = error else { return false }
+        let values = [object["name"]?.stringValue,
+                      object["message"]?.stringValue,
+                      object["data"]?.objectValue?["message"]?.stringValue]
+        return values.compactMap { $0 }.contains { isAgreementGateError($0) }
+    }
+
+    private static func agreementNeedsServerUpload(_ agreement: ProductAgreement?) -> Bool {
+        guard let state = agreement?.upload?.state?.lowercased(), !state.isEmpty else { return false }
+        return state != "uploaded" && state != "accepted" && state != "complete" && state != "completed"
+    }
+
+    /// Agreement errors have two distinct causes. `accepted=false` needs an
+    /// in-app consent card; `accepted=true` with a pending upload is already
+    /// user-approved, so showing a consent card sends the user in a circle.
+    /// Surface the server error immediately, then confirm with the latest
+    /// agreement state when it arrives.
+    private func handleAgreementGate(errorText: String, sessionID: String?) {
+        if Self.agreementNeedsServerUpload(productAgreement) {
+            needsConsent = false
+            if let sessionID, !isDeleted(sessionID) {
+                recordSessionFailure(sessionID, message: errorText, kind: .agreementPending)
+            }
+            return
+        }
+        needsConsent = true
+        if let sessionID {
+            inlineErrorsBySession.removeValue(forKey: sessionID)
+        }
+        Task { await loadAgreement() }
+    }
+
+    /// Reconstructs the UI state for failed turns present in a REST snapshot.
+    /// An agreement gate wins over a generic inline card: the user needs to
+    /// accept the updated terms, not retry the same blocked request.
+    private func syncSnapshotErrors(_ fetched: [MessageRecord], sessionID id: String) {
+        let failed = fetched.last { Self.messageErrorText($0.info) != nil }
+        guard let failed, let text = Self.messageErrorText(failed.info) else {
+            if id == selectedSessionID, inlineErrorsBySession[id]?.message.contains(
+                "agreements changed"
+            ) == true {
+                inlineErrorsBySession.removeValue(forKey: id)
+            }
+            return
+        }
+        if Self.messageErrorIsAgreementGate(failed.info) {
+            if Self.agreementNeedsServerUpload(productAgreement) {
+                handleAgreementGate(errorText: text, sessionID: id)
+            } else {
+                handleAgreementGate(errorText: text, sessionID: id)
+            }
+            return
+        }
+        guard id == selectedSessionID, inlineErrorsBySession[id] == nil else { return }
+        recordSessionFailure(id, message: text, kind: FailureKind.classify(text))
     }
 
     /// Posts a system notification and plays a sound when a session finishes

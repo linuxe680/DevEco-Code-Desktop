@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// reference set from `init()` is read at the point of use instead.
     private static var sharedStore: SessionStore?
     static var sharedTooling: ToolingStore?
+    static var sharedProviders: ProviderStore?
     private var store: SessionStore? { Self.sharedStore }
     private var menuBarIcon: MenuBarIcon?
     /// Retained so the system memory-pressure source stays registered for the
@@ -21,6 +22,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     static func registerTooling(_ tooling: ToolingStore) {
         sharedTooling = tooling
+    }
+
+    static func registerProviders(_ providers: ProviderStore) {
+        sharedProviders = providers
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -228,6 +233,7 @@ struct DevEcoCodeDesktopApp: App {
         _providers = StateObject(wrappedValue: providers)
         AppDelegate.registerStore(store)
         AppDelegate.registerTooling(tooling)
+        AppDelegate.registerProviders(providers)
         // The toggle requests authorization when enabled; repeat once at
         // launch for users who enabled it before granting permission.
         if AppSettings.notifyOnComplete {

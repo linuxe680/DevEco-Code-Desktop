@@ -362,6 +362,24 @@ final class ProviderStore: ObservableObject {
         )
     }
 
+    /// Rebuilds the OAuth model choices after a credential was restored from
+    /// the legacy location. Without this the picker stayed empty until the
+    /// user left and re-opened Settings.
+    func refreshCredentialCatalogIfNeeded() async {
+        guard api != nil else { return }
+        signedInCatalogModelChoices = devecoCatalogModelChoices()
+        rebuildModelLookup()
+    }
+
+    /// Test seam for the credential-recovery catalog refresh.
+    func refreshCredentialCatalogForTesting(hasCredential: Bool) {
+        signedInCatalogModelChoices = Self.devecoCatalogModelChoices(
+            catalog: catalog,
+            hasCredential: hasCredential
+        )
+        rebuildModelLookup()
+    }
+
     /// Whether a load that began before the latest mutation is still allowed
     /// to publish. Used by tests to pin stale-refresh behavior.
     func isStaleLoadForTesting(_ generation: Int) -> Bool {
@@ -405,13 +423,13 @@ final class ProviderStore: ObservableObject {
     func save(_ provider: ProviderEntry) async -> Bool {
         guard let api else { return false }
         guard !isSaving else { return false }
+        isSaving = true
+        defer { isSaving = false }
         let generation = connectionGeneration
         guard await ensureConfigLoaded(generation: generation) else { return false }
         // A load already in flight read the pre-save config. Invalidate it so
         // it cannot repaint stale providers after the PATCH succeeds.
         loadGeneration &+= 1
-        isSaving = true
-        defer { isSaving = false }
         var providerObjects = rawConfig["provider"]?.objectValue ?? [:]
         providerObjects[provider.id] = provider.jsonValue()
         do {
@@ -448,6 +466,22 @@ final class ProviderStore: ObservableObject {
         )
     }
 
+    /// Uses the already-built provider/model catalog as a fallback when the
+    /// `/api/model` list has not loaded yet. Without this, deleting the
+    /// provider that owns the default model sent `model: ""` even though
+    /// other configured providers were still available.
+    nonisolated static func replacementDefaultModel(
+        current: String,
+        deletedProviderID: String,
+        availableModelIDs: [String]
+    ) -> String? {
+        guard !deletedProviderID.isEmpty,
+              current.hasPrefix(deletedProviderID + "/") else { return nil }
+        return availableModelIDs.first {
+            !$0.isEmpty && !$0.hasPrefix(deletedProviderID + "/")
+        } ?? ""
+    }
+
     nonisolated private static func replacementDefaultModel(
         current: String,
         deletedProviderID: String,
@@ -467,6 +501,9 @@ final class ProviderStore: ObservableObject {
 
     func delete(_ provider: ProviderEntry) async {
         guard let api else { return }
+        guard !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
         let generation = connectionGeneration
         guard await ensureConfigLoaded(generation: generation) else { return }
         loadGeneration &+= 1
@@ -477,7 +514,7 @@ final class ProviderStore: ObservableObject {
         if let replacement = Self.replacementDefaultModel(
             current: previousDefault,
             deletedProviderID: provider.id,
-            availableModels: serverModels
+            availableModelIDs: allModelChoices.map(\.id)
         ) {
             // Send the model change in the SAME patch. Clearing only the local
             // value used to be undone by load(), which read the stale server
@@ -498,6 +535,9 @@ final class ProviderStore: ObservableObject {
 
     func setDefaultModel(_ model: String) async {
         guard let api else { return }
+        guard !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
         let generation = connectionGeneration
         loadGeneration &+= 1
         do {
@@ -505,6 +545,7 @@ final class ProviderStore: ObservableObject {
             let _: JSONValue = try await api.patch("config", body: body.jsonData())
             guard generation == connectionGeneration, api === self.api else { return }
             defaultModel = model
+            await load()
         } catch {
             guard generation == connectionGeneration, api === self.api else { return }
             errorMessage = UserFacingError.message(error)

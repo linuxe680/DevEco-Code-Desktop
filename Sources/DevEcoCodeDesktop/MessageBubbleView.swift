@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Owns the single floating detail panel shown above the transcript. Keeping
+/// Owns the one floating detail panel shown above the transcript. Keeping
 /// this at ChatView level guarantees that expanding a second Thinking or
 /// Execution section switches the panel instead of stacking overlapping
 /// overlays, and keeps the panel inside the main window's accessibility tree.
@@ -64,8 +64,99 @@ final class TranscriptDetailCoordinator: ObservableObject {
     }
 }
 
+/// Single source of truth for the transcript's hover action bar.
+///
+/// `MessageBubble` is `Equatable`, and its action closures are deliberately
+/// excluded from equality so a keystroke does not re-evaluate every visible
+/// row. That made closures which captured `@State` values go stale: a row
+/// could keep an old `hoveredMessageID` and clear or set the wrong selection.
+/// This coordinator is a stable reference, and all of its methods read the
+/// current value, so every generated closure behaves identically.
+@MainActor
+final class MessageActionsCoordinator: ObservableObject {
+    @Published private(set) var hoveredMessageID: String?
+
+    private var pendingExitIDs = Set<String>()
+    private var exitWorkItems: [String: DispatchWorkItem] = [:]
+    private var isPointerInsideTranscript = false
+
+    func setHover(_ inside: Bool, for id: String) {
+        if inside {
+            enter(id)
+        } else {
+            leave(id)
+        }
+    }
+
+    func clear() {
+        cancelPendingExits()
+        hoveredMessageID = nil
+        isPointerInsideTranscript = false
+    }
+
+    func clearHover(for id: String) {
+        guard hoveredMessageID == id else { return }
+        cancelPendingExit(for: id)
+        hoveredMessageID = nil
+    }
+
+    func setTranscriptHover(_ inside: Bool) {
+        if inside {
+            isPointerInsideTranscript = true
+            cancelPendingExit(for: hoveredMessageID)
+        } else {
+            isPointerInsideTranscript = false
+            scheduleExit(for: hoveredMessageID)
+        }
+    }
+
+    private func enter(_ id: String) {
+        cancelPendingExit(for: id)
+        isPointerInsideTranscript = true
+        if hoveredMessageID != id {
+            hoveredMessageID = id
+        }
+    }
+
+    private func leave(_ id: String) {
+        guard hoveredMessageID == id else { return }
+        scheduleExit(for: id)
+    }
+
+    private func scheduleExit(for id: String?) {
+        guard let id else { return }
+        cancelPendingExit(for: id)
+        pendingExitIDs.insert(id)
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingExitIDs.contains(id) else { return }
+            self.pendingExitIDs.remove(id)
+            self.exitWorkItems.removeValue(forKey: id)
+            guard self.isPointerInsideTranscript == false else { return }
+            self.hoveredMessageID = nil
+        }
+        exitWorkItems[id] = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: workItem)
+    }
+
+    private func cancelPendingExit(for id: String?) {
+        guard let id else { return }
+        exitWorkItems.removeValue(forKey: id)?.cancel()
+        pendingExitIDs.remove(id)
+    }
+
+    private func cancelPendingExits() {
+        exitWorkItems.values.forEach { $0.cancel() }
+        exitWorkItems.removeAll()
+        pendingExitIDs.removeAll()
+    }
+}
+
 struct MessageBubble: View, Equatable {
     let message: MessageRecord
+    /// Explicit selection identity from the parent. The message value can be
+    /// reused/replaced by a store update while SwiftUI recycles the row, so
+    /// equality must compare the identity used by the hover coordinator too.
+    var selectionID: String = ""
     /// 由父视图显式传入：仅正在流式输出的最后一条为 true。
     /// 避免每个气泡都读 store.isSending/messages.last 导致全量重算。
     var isStreaming: Bool = false
@@ -110,6 +201,7 @@ struct MessageBubble: View, Equatable {
     /// its own invalidation independently of this comparison.
     static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
         lhs.message == rhs.message
+            && lhs.selectionID == rhs.selectionID
             && lhs.isStreaming == rhs.isStreaming
             && lhs.searchQuery == rhs.searchQuery
             && lhs.aggregatedThinking == rhs.aggregatedThinking
@@ -123,6 +215,7 @@ struct MessageBubble: View, Equatable {
             && lhs.isSending == rhs.isSending
             && lhs.resolvedModelName == rhs.resolvedModelName
             && lhs.toolCardContext == rhs.toolCardContext
+            && lhs.showsActions == rhs.showsActions
             // fontSize is a stored prop (passed by the parent) so a change to
             // it is visible here and re-renders under `.equatable()`.
             && lhs.chatFontSize == rhs.chatFontSize
@@ -132,11 +225,12 @@ struct MessageBubble: View, Equatable {
     /// so it participates in value equality (a `@AppStorage` dynamic property
     /// would be invisible to `==` and skipped under `.equatable()`).
     var chatFontSize: Double = 14.0
+    /// Parent-owned hover selection. Only one bubble receives true, so a
+    /// delayed hover callback on another row cannot leave several strips open.
+    var showsActions = false
+    var onHoverChanged: ((Bool) -> Void)?
+    var onRowDisappear: (() -> Void)?
 
-    @State private var hovered = false
-    @State private var actionBarHovered = false
-    @State private var actionsVisible = false
-    @State private var hideActionsTask: Task<Void, Never>?
     @State private var copied = false
     @State private var copyResetTask: Task<Void, Never>?
 
@@ -392,16 +486,8 @@ struct MessageBubble: View, Equatable {
                 .disabled(isSending)
             }
         }
-        .onChange(of: isStreamingThis) { streaming in
-            if streaming {
-                hideActionsImmediately()
-            } else {
-                updateActionVisibility()
-            }
-        }
         .onDisappear {
-            hideActionsTask?.cancel()
-            hideActionsTask = nil
+            onRowDisappear?()
             copyResetTask?.cancel()
             copyResetTask = nil
         }
@@ -455,8 +541,7 @@ struct MessageBubble: View, Equatable {
             }
                 .contentShape(Rectangle())
                 .onHover { inside in
-                    hovered = inside
-                    updateActionVisibility()
+                    onHoverChanged?(inside)
                 }
         }
     }
@@ -547,6 +632,9 @@ struct MessageBubble: View, Equatable {
                                 .padding(.vertical, 1)
                                 .background(Theme.chipFill, in: Capsule())
                                 .help(metadata)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityLabel(Text(label))
+                                .accessibilityHint(Text(metadata))
                         }
                     }
                 }
@@ -554,29 +642,20 @@ struct MessageBubble: View, Equatable {
             .font(.system(size: ChatTypography.body(chatFontSize)))
             .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
             .padding(.vertical, 3)
-
-            if isUser || renderable {
-                EmptyView()
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .onHover { inside in
-            hovered = inside
-            updateActionVisibility()
+            onHoverChanged?(inside)
         }
     }
 
-    /// The strip never participates in layout. It is drawn as an overlay just
-    /// below the message, so showing the copy button cannot move the
-    /// transcript or leave an empty 24pt slot under every message. The
-    /// transparent hit area keeps hover continuous while entering the strip.
     private var hoverActionRow: some View {
         ZStack(alignment: .topLeading) {
             hoverActionBar
-                .opacity(actionsVisible ? 1 : 0)
-                .allowsHitTesting(actionsVisible)
-                .accessibilityHidden(!actionsVisible)
+                .opacity(showsActions ? 1 : 0)
+                .allowsHitTesting(showsActions)
+                .accessibilityHidden(!showsActions)
         }
         .frame(height: 0)
         .zIndex(10)
@@ -586,47 +665,19 @@ struct MessageBubble: View, Equatable {
         hoverActionRow
             .frame(maxWidth: .infinity, minHeight: 0, alignment: .topLeading)
             .overlay(alignment: .topLeading) {
-                Color.clear
-                    .frame(width: 220, height: 26)
-                    .contentShape(Rectangle())
-                    .onHover { inside in
-                        actionBarHovered = inside
-                        updateActionVisibility()
-                    }
+                hoverActionBridge
             }
     }
 
-    private func updateActionVisibility() {
-        guard !isStreamingThis else {
-            hideActionsImmediately()
-            return
-        }
-        if hovered || actionBarHovered {
-            hideActionsTask?.cancel()
-            hideActionsTask = nil
-            actionsVisible = true
-        } else {
-            scheduleActionHide()
-        }
-    }
-
-    /// A short grace period covers the gap between the bubble and the strip,
-    /// and the hand-off between their two hover tracking areas.
-    private func scheduleActionHide() {
-        hideActionsTask?.cancel()
-        hideActionsTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            guard !Task.isCancelled, !hovered, !actionBarHovered, !isStreamingThis else { return }
-            hideActionsTask = nil
-            actionsVisible = false
-        }
-    }
-
-    private func hideActionsImmediately() {
-        hideActionsTask?.cancel()
-        hideActionsTask = nil
-        actionBarHovered = false
-        actionsVisible = false
+    /// Keeps hover continuous between the bubble and the strip without
+    /// covering the assistant identity tile at the bubble's top-left.
+    private var hoverActionBridge: some View {
+        Color.clear
+            .frame(width: 140, height: 16)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                onHoverChanged?(inside)
+            }
     }
 
     /// Hover action strip: copy, edit & resend (user messages), revert.
@@ -678,10 +729,6 @@ struct MessageBubble: View, Equatable {
                 }
                 .disabled(isSending)
             }
-            actionButton("clock.arrow.circlepath", help: NSLocalizedString("Revert to here…", comment: "")) {
-                onRevert?()
-            }
-            .disabled(isSending)
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 3)
@@ -1104,7 +1151,7 @@ private struct ThinkingPanel: View {
             // the reasoning row sit visually apart from the tool row above it.
             Button {
                 if AppSettings.expandThinking {
-                    withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
+                    withAnimation(.snappy(duration: 0.22, extraBounce: 0.04)) { expanded.toggle() }
                 } else {
                     detailCoordinator.toggle(
                         TranscriptDetailCoordinator.Presentation(
@@ -1136,19 +1183,14 @@ private struct ThinkingPanel: View {
             .buttonStyle(.plain)
 
             if expanded {
-                ScrollView(.vertical, showsIndicators: false) {
-                    Text(text)
-                        .font(.system(size: ChatTypography.meta(chatFontSize)))
-                        .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 17)
-                        .padding(.trailing, 4)
-                        .padding(.bottom, 6)
-                }
-                .frame(maxWidth: .infinity)
-                .frame(maxHeight: 220)
+                Text(text)
+                    .font(.system(size: ChatTypography.meta(chatFontSize)))
+                    .lineSpacing(ChatTypography.lineSpacing(chatFontSize))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .padding(.leading, 17)
+                    .padding(.bottom, 2)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .onChange(of: text) { newText in
@@ -1223,7 +1265,6 @@ private struct ToolRunPanel: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
         }
         .onChange(of: parts) { newParts in
             guard isOpen else { return }

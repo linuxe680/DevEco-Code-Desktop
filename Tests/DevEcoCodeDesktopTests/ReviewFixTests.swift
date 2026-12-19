@@ -170,7 +170,8 @@ final class ReviewFixTests: XCTestCase {
         }
         store.connect(baseURL: URL(string: "http://127.0.0.1:4096")!)
         let url = URL(string: "http://127.0.0.1:4096/event")!
-        let task = URLSession.shared.dataTask(with: url)
+        let task = store.eventStream.currentTaskForTesting
+            ?? URLSession.shared.dataTask(with: url)
         let response = HTTPURLResponse(
             url: url,
             statusCode: 404,

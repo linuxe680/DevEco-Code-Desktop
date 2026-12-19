@@ -201,14 +201,22 @@ final class ToolingStore: ObservableObject {
         operation: (APIClient, [String: String]) async throws -> Void
     ) async {
         guard let api else { return }
-        let current = generation
+        let directory = self.directory
+        let workspace = self.workspace
         errorMessage = nil
         do {
             try await operation(api, locationQuery)
-            guard current == generation, api === self.api else { return }
+            // A concurrent MCP mutation's `load()` bumps `generation`; that
+            // must not make a later mutation's success (or failure) disappear.
+            // Only a server or project switch invalidates this response.
+            guard api === self.api,
+                  directory == self.directory,
+                  workspace == self.workspace else { return }
             await load()
         } catch {
-            guard current == generation, api === self.api else { return }
+            guard api === self.api,
+                  directory == self.directory,
+                  workspace == self.workspace else { return }
             errorMessage = UserFacingError.message(error)
         }
     }

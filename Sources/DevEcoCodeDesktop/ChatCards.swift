@@ -10,7 +10,6 @@ struct ContextMeter: View {
     var tokens: MessageTokens?
 
     @State private var showDetails = false
-    @State private var cursorPushed = false
 
     private var ratio: Double? {
         guard let limit, limit > 0 else { return nil }
@@ -54,19 +53,14 @@ struct ContextMeter: View {
             showDetails.toggle()
         }
         .onHover { hovering in
-            if hovering && !cursorPushed {
-                NSCursor.pointingHand.push()
-                cursorPushed = true
-            } else if !hovering && cursorPushed {
-                NSCursor.pointingHand.pop()
-                cursorPushed = false
+            if hovering {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.arrow.set()
             }
         }
         .onDisappear {
-            if cursorPushed {
-                NSCursor.pointingHand.pop()
-                cursorPushed = false
-            }
+            NSCursor.arrow.set()
         }
         .popover(isPresented: $showDetails, arrowEdge: .bottom) {
             ContextDetailsPopover(used: used, limit: limit, tokens: tokens)
@@ -1294,19 +1288,27 @@ struct CommandPaletteView: View {
 /// The agent asks the user something (question.asked). Supports single- and
 /// multi-select options plus a free-text answer when `custom` is set.
 struct QuestionBanner: View {
-    @EnvironmentObject var store: SessionStore
+    @EnvironmentObject private var environmentStore: SessionStore
+    @ObservedObject private var draft: QuestionDraft
     let request: UserQuestionRequest
 
+    private var store: SessionStore { environmentStore }
+
     private let contentMaxWidth: CGFloat = 672
+
+    init(request: UserQuestionRequest, store: SessionStore) {
+        self.request = request
+        self._draft = ObservedObject(wrappedValue: store.questionDraft(for: request.id))
+    }
 
     @AppStorage(AppSettings.Keys.chatFontSize)
     private var chatFontSize = 14.0
 
     private var isComplete: Bool {
         request.questions.indices.allSatisfy { idx in
-            let picked = store.questionDraft(for: request.id).selections[idx] ?? []
+            let picked = draft.selections[idx] ?? []
             if !picked.isEmpty { return true }
-            let custom = store.questionDraft(for: request.id).customAnswers[idx] ?? ""
+            let custom = draft.customAnswers[idx] ?? ""
             // Match the trimming `QuestionCardState.answers` applies, otherwise
             // a whitespace-only entry counts as complete but sends nothing.
             return !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1360,7 +1362,7 @@ struct QuestionBanner: View {
                 Button(NSLocalizedString("Send Answers", comment: "")) {
                     let answers = QuestionCardState.answers(
                         for: request.questions,
-                        draft: store.questionDraft(for: request.id)
+                        draft: draft
                     )
                     Task { await store.answer(request, answers: answers) }
                 }
@@ -1386,7 +1388,6 @@ struct QuestionBanner: View {
     }
 
     private func isSelected(_ index: Int, _ label: String) -> Bool {
-        let draft = store.questionDraft(for: request.id)
         let custom = draft.customAnswers[index]?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         // Single choice sends exactly one answer and a typed answer wins
@@ -1395,7 +1396,7 @@ struct QuestionBanner: View {
         // selection is kept, so clearing the text restores the highlight.
         if !custom.isEmpty,
            request.questions.indices.contains(index),
-           request.questions[index].multiple != true {
+           !request.questions[index].allowsMultipleSelection {
             return false
         }
         return (draft.selections[index] ?? []).contains(label)
@@ -1403,9 +1404,9 @@ struct QuestionBanner: View {
 
     private func optionRow(index: Int, option: UserQuestionOption, question: UserQuestionInfo) -> some View {
         let selected = isSelected(index, option.label)
+        let multiple = question.allowsMultipleSelection
         return Button {
-            let multiple = question.multiple ?? false
-            var current = store.questionDraft(for: request.id).selections[index] ?? []
+            var current = draft.selections[index] ?? []
             if multiple {
                 if current.contains(option.label) {
                     current.removeAll { $0 == option.label }
@@ -1424,7 +1425,9 @@ struct QuestionBanner: View {
             }
         } label: {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                Image(systemName: selected
+                      ? (multiple ? "checkmark.square.fill" : "checkmark.circle.fill")
+                      : (multiple ? "square" : "circle"))
                     .font(.system(size: ChatTypography.meta(chatFontSize), weight: .medium))
                     .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                     .padding(.top, 1)
@@ -1458,7 +1461,7 @@ struct QuestionBanner: View {
 
     private func customField(index: Int, question: UserQuestionInfo) -> some View {
         HStack(spacing: 6) {
-            let custom = store.questionDraft(for: request.id).customAnswers[index] ?? ""
+            let custom = draft.customAnswers[index] ?? ""
             // A typed custom answer is the selection, but it never enters
             // `selections` (those hold option labels), so asking `isSelected`
             // here left the icon on "pencil" forever. Reflect the field itself.
@@ -1466,7 +1469,7 @@ struct QuestionBanner: View {
             Image(systemName: hasCustom ? "checkmark.circle.fill" : "pencil")
                 .foregroundStyle(hasCustom ? Color.accentColor : .secondary)
             TextField("Custom answer…", text: Binding(
-                get: { store.questionDraft(for: request.id).customAnswers[index] ?? "" },
+                get: { draft.customAnswers[index] ?? "" },
                 set: { value in
                     store.updateQuestionDraft(for: request.id) { $0.customAnswers[index] = value }
                 }

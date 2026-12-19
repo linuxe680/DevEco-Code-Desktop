@@ -20,11 +20,18 @@ final class DiffStore: ObservableObject {
     /// Invalidates the `defer` of an in-flight `loadDiff` when the connection
     /// is torn down or a newer load starts, so the spinner cannot stick on.
     private var loadToken = 0
+    /// Separate token for the VCS working-tree pair. A manual refresh can
+    /// overlap the refresh triggered by applying a patch; the older response
+    /// must not replace the newer working-tree state.
+    private var vcsLoadToken = 0
+    var loadDiffOverrideForTesting: (@MainActor () async throws -> [FileDiff])?
+    var loadVCSOverrideForTesting: (@MainActor () async throws -> ([VcsStatus], [VcsDiff]))?
 
     /// Clears every VCS/diff field. Used when the server process changes so the
     /// previous project's working tree is not painted in the new connection.
     func clearAll() {
         loadToken &+= 1
+        vcsLoadToken &+= 1
         diffs = []
         vcsStatus = []
         vcsDiffs = []
@@ -42,14 +49,21 @@ final class DiffStore: ObservableObject {
             if token == loadToken { isLoadingDiff = false }
         }
         do {
-            let fetched: [FileDiff] = try await api.get("session/\(id)/diff")
-            guard generation == store.connectionGeneration, api === store.api,
+            let fetched: [FileDiff]
+            if let override = loadDiffOverrideForTesting {
+                fetched = try await override()
+            } else {
+                fetched = try await api.get("session/\(id)/diff")
+            }
+            guard token == loadToken,
+                  generation == store.connectionGeneration, api === store.api,
                   id == store.selectedSessionID, !store.isDeleted(id) else { return }
             // Single source of truth: records the badge count and, for the
             // selected session, materializes the full list.
             store.applyDiffSnapshot(fetched, for: id)
         } catch {
-            guard generation == store.connectionGeneration, api === store.api,
+            guard token == loadToken,
+                  generation == store.connectionGeneration, api === store.api,
                   id == store.selectedSessionID, !store.isDeleted(id) else { return }
             store.errorMessage = UserFacingError.message(error)
         }
@@ -59,18 +73,28 @@ final class DiffStore: ObservableObject {
         guard let store, let api = store.api else { return }
         let generation = store.connectionGeneration
         let directory = store.currentDirectory
+        vcsLoadToken &+= 1
+        let token = vcsLoadToken
         do {
-            let status: [VcsStatus] = try await api.get("vcs/status", query: vcsQuery())
-            let diffs: [VcsDiff] = try await api.get("vcs/diff", query: vcsQuery(mode: "git"))
+            let status: [VcsStatus]
+            let diffs: [VcsDiff]
+            if let override = loadVCSOverrideForTesting {
+                (status, diffs) = try await override()
+            } else {
+                status = try await api.get("vcs/status", query: vcsQuery())
+                diffs = try await api.get("vcs/diff", query: vcsQuery(mode: "git"))
+            }
             // A project/session switch while the request was in flight must
             // not show the previous project's working tree in this one.
-            guard generation == store.connectionGeneration,
+            guard token == vcsLoadToken,
+                  generation == store.connectionGeneration,
                   api === store.api,
                   directory == store.currentDirectory else { return }
             vcsStatus = status
             vcsDiffs = diffs
         } catch {
-            guard generation == store.connectionGeneration,
+            guard token == vcsLoadToken,
+                  generation == store.connectionGeneration,
                   api === store.api,
                   directory == store.currentDirectory else { return }
             store.errorMessage = UserFacingError.message(error)

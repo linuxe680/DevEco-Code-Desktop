@@ -21,6 +21,7 @@ enum ProviderAuthError: LocalizedError {
 enum ProviderAuthService {
     private static let listTimeout: TimeInterval = 15
     private static let loginTimeout: TimeInterval = 10 * 60
+    private static let credentialCopyLock = NSLock()
 
     nonisolated static func login(provider: String) async throws {
         guard ServerManager.resolveDevecoExecutable() != nil else {
@@ -109,6 +110,8 @@ enum ProviderAuthService {
     /// user signed out with a valid legacy credential on disk. The copy goes
     /// through a sibling temp file so a failure cannot leave a partial target.
     nonisolated static func copyCredentialIfNeeded(from source: URL, to target: URL) -> Bool {
+        credentialCopyLock.lock()
+        defer { credentialCopyLock.unlock() }
         guard !credentialFileHasCredential(target) else { return true }
         guard credentialFileHasCredential(source) else { return false }
         let fm = FileManager.default
@@ -119,10 +122,24 @@ enum ProviderAuthService {
         do {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
             try fm.copyItem(at: source, to: temp)
-            if fm.fileExists(atPath: target.path) {
-                try fm.removeItem(at: target)
+            // `rename(2)` atomically replaces a regular file in the same
+            // directory. Removing the target first left a window where a
+            // failed move destroyed a previously valid credential.
+            let renamed = temp.path.withCString { tempPath in
+                target.path.withCString { targetPath in
+                    rename(tempPath, targetPath)
+                }
             }
-            try fm.moveItem(at: temp, to: target)
+            guard renamed == 0 else {
+                let code = errno
+                throw NSError(
+                    domain: NSPOSIXErrorDomain,
+                    code: Int(code),
+                    userInfo: [
+                        NSLocalizedDescriptionKey: String(cString: strerror(code)),
+                    ]
+                )
+            }
             return true
         } catch {
             try? fm.removeItem(at: temp)

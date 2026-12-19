@@ -192,6 +192,8 @@
 "Restoring…" = "Restoring…";
 "Restored from %@." = "Restored from %@.";
 "Restore failed: %@" = "Restore failed: %@";
+"The server did not stop." = "The server did not stop.";
+"The server did not stop, so it was not restarted." = "The server did not stop, so it was not restarted.";
 "Enter sends message (Shift+Enter inserts newline)" = "Enter sends message (Shift+Enter inserts newline)";
 "Follow streaming output while generating" = "Follow streaming output while generating";
 "Expand Thinking sections by default" = "Expand Thinking sections by default";
@@ -316,6 +318,8 @@
 "Models & Providers Settings" = "Models & Providers Settings";
 "Configure models, providers, and Huawei sign-in" = "Configure models, providers, and Huawei sign-in";
 "Close model picker" = "Close model picker";
-"Close details" = "Close details";
 "Generated %@" = "Generated %@";
 "Stop generating" = "Stop generating";
+"Agreement sync pending" = "Agreement sync pending";
+"Current project" = "Current project";
+"The agreement was accepted, but the server has not finished syncing it. Complete the server-side agreement sync, then retry." = "The agreement was accepted, but the server has not finished syncing it. Complete the server-side agreement sync, then retry.";

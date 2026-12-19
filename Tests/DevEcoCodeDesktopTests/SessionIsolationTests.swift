@@ -401,6 +401,106 @@ final class SessionIsolationTests: XCTestCase {
         XCTAssertNil(store.errorMessage)
     }
 
+    func testServiceAgreementsChangedOpensConsentCardInsteadOfRetryCard() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_old"
+        store.handle(try event(
+            #"{"type":"session.error","properties":{"sessionID":"ses_old","error":"The DevEco Code service agreements changed. Review and accept them before retrying your request."}}"#
+        ))
+
+        XCTAssertTrue(store.needsConsent)
+        XCTAssertNil(store.inlineError, "an agreement gate must show the consent card, not a Retry card")
+    }
+
+    func testStructuredServiceAgreementChangeOpensConsentCard() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_old"
+        store.handle(try event(
+            #"{"type":"session.error","properties":{"sessionID":"ses_old","error":{"name":"AgreementError","data":{"message":"The service agreements changed."}}}}"#
+        ))
+
+        XCTAssertTrue(store.needsConsent)
+        XCTAssertNil(store.inlineError)
+    }
+
+    func testSnapshotAgreementErrorIsNotSilentlyBlank() async throws {
+        let store = SessionStore()
+        let json = Data(#"""
+        [{"info":{"id":"u1","role":"user","time":{"created":1}},"parts":[{"id":"p1","messageID":"u1","type":"text","text":"hello"}]},
+         {"info":{"id":"a1","role":"assistant","time":{"created":2,"completed":3},
+           "error":{"name":"UnknownError","data":{"message":"The DevEco Code service agreements changed. Review and accept them before retrying your request."}}},
+           "parts":[]}]
+        """#.utf8)
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: json)
+
+        XCTAssertNotNil(messages[1].info.error)
+        store.selectedSessionID = "ses_snapshot"
+        store.applyMessageSnapshotForTesting(messages, sessionID: "ses_snapshot")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertTrue(store.needsConsent)
+        XCTAssertNil(store.inlineError)
+    }
+
+    func testSnapshotAgreementErrorWithPendingServerUploadShowsActionableError() async throws {
+        let store = SessionStore()
+        let json = Data(#"""
+        [{"info":{"id":"a1","role":"assistant","time":{"created":2,"completed":3},
+           "error":{"name":"UnknownError","data":{"message":"The DevEco Code service agreements changed. Review and accept them before retrying your request."}}},
+           "parts":[]}]
+        """#.utf8)
+        let messages = try JSONDecoder.deveco.decode([MessageRecord].self, from: json)
+
+        store.applyProductAgreementForTesting(try JSONDecoder().decode(
+            ProductAgreement.self,
+            from: Data(#"{"accepted":true,"upload":{"state":"review_required"}}"#.utf8)
+        ))
+        store.selectedSessionID = "ses_upload"
+        store.applyMessageSnapshotForTesting(messages, sessionID: "ses_upload")
+
+        XCTAssertFalse(store.needsConsent)
+        XCTAssertEqual(store.inlineError?.kind, .agreementPending)
+        XCTAssertTrue(store.inlineError?.message.contains("service agreements changed") == true)
+    }
+
+    func testLiveAgreementErrorWaitsForLoadedAgreementState() async throws {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_live_wait"
+        store.handle(try event(
+            #"{"type":"session.error","properties":{"sessionID":"ses_live_wait","error":"The service agreements changed."}}"#
+        ))
+        XCTAssertTrue(store.needsConsent)
+        XCTAssertNil(store.inlineError)
+
+        store.applyProductAgreementForTesting(try JSONDecoder().decode(
+            ProductAgreement.self,
+            from: Data(#"{"accepted":true,"upload":{"state":"review_required"}}"#.utf8)
+        ))
+        store.handle(try event(
+            #"{"type":"session.error","properties":{"sessionID":"ses_live_wait","error":"The service agreements changed."}}"#
+        ))
+        await MainActor.run {}
+
+        XCTAssertFalse(store.needsConsent)
+        XCTAssertEqual(store.inlineError?.kind, .agreementPending)
+    }
+
+    func testLiveAgreementErrorWithPendingServerUploadIsImmediatelyVisible() throws {
+        let store = SessionStore()
+        store.selectedSessionID = "ses_live_upload"
+        store.applyProductAgreementForTesting(try JSONDecoder().decode(
+            ProductAgreement.self,
+            from: Data(#"{"accepted":true,"upload":{"state":"review_required"}}"#.utf8)
+        ))
+
+        store.handle(try event(
+            #"{"type":"session.error","properties":{"sessionID":"ses_live_upload","error":"The service agreements changed."}}"#
+        ))
+
+        XCTAssertFalse(store.needsConsent)
+        XCTAssertEqual(store.inlineError?.kind, .agreementPending)
+    }
+
     func testDisconnectClearsDraftQueueAndMentionState() throws {
         let store = SessionStore()
         store.selectedSessionID = "ses_old"

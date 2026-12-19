@@ -88,14 +88,14 @@ struct ComposerSendButton: View {
             } label: {
                 let showsStop = action == .stop
                 Image(systemName: showsStop ? "stop.fill" : "arrow.up")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(Theme.userBubble)
-                    .frame(width: 26, height: 26)
+                    .frame(width: 28, height: 28)
                     .background(
                         Circle().fill(
                             showsStop
-                                ? Color.primary.opacity(0.85)
-                                : Color.primary.opacity(canQueue ? 0.85 : 0.18)
+                                ? Color.primary
+                                : Color.primary.opacity(canQueue ? 1 : 0.14)
                         )
                     )
                     .contentShape(Circle())

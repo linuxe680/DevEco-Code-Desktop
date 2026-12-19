@@ -1192,6 +1192,7 @@ private struct ServerSettingsPane: View {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         backupStatus = NSLocalizedString("Backing up…", comment: "")
+        let shouldRestart = server.state == .running || server.state == .starting
         // Claim the gate synchronously before yielding, so a quick second
         // click cannot slip past the guard before the Task begins.
         server.beginDataTransfer()
@@ -1204,7 +1205,18 @@ private struct ServerSettingsPane: View {
             // with the lifecycle gate held throughout. Without the gate a
             // foreground `start()` (app activation, status re-probe) can boot
             // a server between `stopAndWait()` and `ditto`.
-            await server.stopAndWait()
+            let stopped = await server.stopAndWait()
+            guard stopped else {
+                await MainActor.run {
+                    server.endDataTransfer()
+                    backupFailed = true
+                    backupStatus = String(
+                        format: NSLocalizedString("Backup failed: %@", comment: ""),
+                        NSLocalizedString("The server did not stop.", comment: "")
+                    )
+                }
+                return
+            }
             do {
                 try await Task.detached(priority: .userInitiated) {
                     try ServerManager.backupData(to: url)
@@ -1216,7 +1228,7 @@ private struct ServerSettingsPane: View {
                         format: NSLocalizedString("Backed up to %@.", comment: ""),
                         url.lastPathComponent
                     )
-                    server.start()
+                    if shouldRestart { server.start() }
                 }
             } catch {
                 await MainActor.run {
@@ -1226,7 +1238,7 @@ private struct ServerSettingsPane: View {
                         format: NSLocalizedString("Backup failed: %@", comment: ""),
                         UserFacingError.message(error)
                     )
-                    server.start()
+                    if shouldRestart { server.start() }
                 }
             }
         }
@@ -1251,6 +1263,7 @@ private struct ServerSettingsPane: View {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         backupStatus = NSLocalizedString("Restoring…", comment: "")
+        let shouldRestart = server.state == .running || server.state == .starting
         // Hold the lifecycle gate across the whole swap: a start() that slips
         // in between stopAndWait() and the directory move would recreate an
         // empty data directory and break the restore (with the old data
@@ -1261,7 +1274,18 @@ private struct ServerSettingsPane: View {
         Task {
             // Wait for the old server group to actually exit before swapping
             // the data directory; a live server may still hold its files.
-            await server.stopAndWait()
+            let stopped = await server.stopAndWait()
+            guard stopped else {
+                await MainActor.run {
+                    server.endDataTransfer()
+                    backupFailed = true
+                    backupStatus = String(
+                        format: NSLocalizedString("Restore failed: %@", comment: ""),
+                        NSLocalizedString("The server did not stop.", comment: "")
+                    )
+                }
+                return
+            }
             do {
                 try await Task.detached(priority: .userInitiated) {
                     try ServerManager.restoreData(from: url)
@@ -1273,7 +1297,7 @@ private struct ServerSettingsPane: View {
                         format: NSLocalizedString("Restored from %@.", comment: ""),
                         url.lastPathComponent
                     )
-                    server.start()
+                    if shouldRestart { server.start() }
                 }
             } catch {
                 await MainActor.run {
@@ -1283,7 +1307,7 @@ private struct ServerSettingsPane: View {
                         format: NSLocalizedString("Restore failed: %@", comment: ""),
                         UserFacingError.message(error)
                     )
-                    server.start()
+                    if shouldRestart { server.start() }
                 }
             }
         }

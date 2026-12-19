@@ -59,6 +59,54 @@ final class QuestionAnswerTests: XCTestCase {
         )
     }
 
+    func testQuestionDecodesProtocolMultiSelectAliases() throws {
+        for field in ["multiSelect", "multi_select", "multiple"] {
+            let json = """
+            {"question":"Pick","header":"Choice","options":[{"label":"A"}],"\(field)":true}
+            """
+            let decoded = try JSONDecoder.deveco.decode(UserQuestionInfo.self, from: Data(json.utf8))
+            XCTAssertTrue(decoded.allowsMultipleSelection, "missing \(field)")
+        }
+
+        let maxSelections = """
+        {"question":"Pick","header":"Choice","options":[{"label":"A"}],"maxSelections":2}
+        """
+        let decoded = try JSONDecoder.deveco.decode(UserQuestionInfo.self, from: Data(maxSelections.utf8))
+        XCTAssertTrue(decoded.allowsMultipleSelection)
+    }
+
+    func testMultiSelectPayloadDoesNotCollapseToSingleChoice() throws {
+        let json = """
+        {"question":"Pick","header":"Choice","options":[{"label":"A"},{"label":"B"}],"multiSelect":true}
+        """
+        let question = try JSONDecoder.deveco.decode(UserQuestionInfo.self, from: Data(json.utf8))
+        let draft = QuestionDraft()
+        draft.selections[0] = ["A", "B"]
+        XCTAssertEqual(
+            QuestionCardState.answers(for: [question], draft: draft),
+            [["A", "B"]]
+        )
+    }
+
+    func testMissingMultiSelectFlagIsInferredFromPrompt() throws {
+        let json = """
+        {"question":"右键菜单需要哪些能力？（可多选）","header":"右键菜单需要哪些能力？（可多选）","options":[{"label":"A"}]}
+        """
+        let question = try JSONDecoder.deveco.decode(UserQuestionInfo.self, from: Data(json.utf8))
+        XCTAssertNil(question.multiple)
+        XCTAssertTrue(question.allowsMultipleSelection)
+
+        let explicitSingle = UserQuestionInfo(
+            question: "Pick one (multiple choices mentioned)",
+            header: "Choice",
+            options: [],
+            multiple: false,
+            details: nil,
+            custom: nil
+        )
+        XCTAssertFalse(explicitSingle.allowsMultipleSelection)
+    }
+
     func testWhitespaceOnlyCustomIsIgnored() {
         var draft = QuestionDraft()
         draft.selections[0] = ["A"]

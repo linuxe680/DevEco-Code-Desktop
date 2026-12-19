@@ -44,6 +44,7 @@ struct RestartGate {
 /// not satisfy the wait.
 struct RestartWaitState {
     private(set) var hasObservedStop = false
+    private(set) var hasObservedStart = false
     private(set) var isFinished = false
 
     mutating func observe(state: ServerRestartState) {
@@ -51,10 +52,14 @@ struct RestartWaitState {
         switch state {
         case .stopped, .starting:
             hasObservedStop = true
+            if state == .starting { hasObservedStart = true }
         case .running:
             if hasObservedStop { isFinished = true }
         case .failed:
-            isFinished = true
+            // A failed boot is terminal only after we have seen the new
+            // launch begin. Without that guard, an old `.failed` state from
+            // before the restart can make the waiter return immediately.
+            if hasObservedStart { isFinished = true }
         }
     }
 }
@@ -754,11 +759,21 @@ final class ServerManager: ObservableObject {
     private func restartAfterStop(token: UInt64) async {
         // The restart itself tears the server down, so this teardown must not
         // cancel the token it is running under.
-        await stopAndWait(cancelRestart: false)
+        let stopped = await stopAndWait(cancelRestart: false)
         // `stopAndWait` has its own reaper, but a provider-refresh restart can
         // follow a plain `stop()` whose detached reaper is still finishing.
         // Let it complete before launching on the same port/data directory.
         await terminationTaskCompleting?.value
+        guard stopped else {
+            if restartGate.finish(token) {
+                state = .failed
+                errorMessage = NSLocalizedString(
+                    "The server did not stop, so it was not restarted.",
+                    comment: "restart aborted because the old process is still alive"
+                )
+            }
+            return
+        }
         guard restartGate.finish(token) else { return }
         start()
     }
@@ -766,7 +781,8 @@ final class ServerManager: ObservableObject {
     /// Stops the server and waits until its whole process group has exited.
     /// Restoring data must not race a still-running server that holds the
     /// data directory open.
-    func stopAndWait(timeout: TimeInterval = 5, cancelRestart: Bool = true) async {
+    @discardableResult
+    func stopAndWait(timeout: TimeInterval = 5, cancelRestart: Bool = true) async -> Bool {
         // Same rule as `stop()`: the PID record must outlive a failed
         // termination, otherwise a surviving orphan becomes unreachable.
         // Capture the monitor before teardown nils it: its loop `waitpid`s
@@ -779,8 +795,21 @@ final class ServerManager: ObservableObject {
             if let previousTerminationTask {
                 await previousTerminationTask.value
             }
-            Self.clearStalePIDRecord()
-            return
+            // `serverProcess` can be nil while a recorded server is still
+            // alive (an adoption probe, a prior app run, or a reaper that hit
+            // its timeout). Stop that recorded process before reporting
+            // success; otherwise backup/restore would swap a live data dir.
+            let stopped = await Task.detached(priority: .userInitiated) {
+                ServerManager.stopRecordedServerIfAlive(timeout: timeout)
+            }.value
+            if !stopped {
+                state = .failed
+                errorMessage = NSLocalizedString(
+                    "The server did not stop.",
+                    comment: "stop failed before restart or data transfer"
+                )
+            }
+            return stopped
         }
         launched.terminate(gracePeriod: 0)
         var exited = await Task.detached(priority: .userInitiated) {
@@ -801,7 +830,42 @@ final class ServerManager: ObservableObject {
             // server while this wait is still in flight, and wiping its record
             // would make the new process invisible to adoption/reaping.
             Self.clearPIDFile(ifMatching: launched.pid)
+        } else {
+            // `teardown` optimistically marks the server stopped. If the
+            // process is still alive, leaving `.stopped` would let the UI
+            // claim it is safe to start another server or swap its data dir.
+            state = .failed
+            errorMessage = NSLocalizedString(
+                "The server did not stop.",
+                comment: "stop failed before restart or data transfer"
+            )
         }
+        return exited
+    }
+
+    nonisolated private static func stopRecordedServerIfAlive(timeout: TimeInterval) -> Bool {
+        guard let record = readPIDRecord() else { return true }
+        guard isProcessAlive(record.pid) else {
+            clearPIDFile(ifMatching: record.pid)
+            return true
+        }
+        guard processLooksLikeDeveco(record.pid) else {
+            // The PID now belongs to an unrelated process; drop the stale
+            // record instead of signalling it.
+            clearPIDFile(ifMatching: record.pid)
+            return true
+        }
+        let launched = ProcessGroupLauncher.Launched(adopting: record.pid)
+        launched.terminate(gracePeriod: 0)
+        var exited = launched.waitUntilExit(timeout: timeout)
+        if !exited {
+            launched.forceKill()
+            exited = launched.waitUntilExit(timeout: 1)
+        }
+        if exited {
+            clearPIDFile(ifMatching: record.pid)
+        }
+        return exited
     }
 
     /// Synchronous shutdown for `applicationWillTerminate`. The old `stop()`

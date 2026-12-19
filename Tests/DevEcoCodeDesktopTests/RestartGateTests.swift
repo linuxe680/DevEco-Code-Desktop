@@ -77,6 +77,20 @@ final class RestartGateTests: XCTestCase {
     func testRestartWaitCompletesOnFailedState() {
         var wait = RestartWaitState()
         wait.observe(state: .stopped)
+        wait.observe(state: .starting)
+        wait.observe(state: .failed)
+        XCTAssertTrue(wait.isFinished)
+    }
+
+    func testRestartWaitIgnoresStaleFailedStateBeforeNewStart() {
+        var wait = RestartWaitState()
+        wait.observe(state: .failed)
+        XCTAssertFalse(
+            wait.isFinished,
+            "a failure from before the restart must not end the wait"
+        )
+        wait.observe(state: .stopped)
+        wait.observe(state: .starting)
         wait.observe(state: .failed)
         XCTAssertTrue(wait.isFinished)
     }

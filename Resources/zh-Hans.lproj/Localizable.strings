@@ -359,7 +359,6 @@
 /* 新会话引导 */
 "Start a conversation" = "开始新对话";
 "Ask DevEco to explore, change, or test %@." = "让 DevEco 探索、修改或测试“%@”。";
-"Current project" = "当前项目";
 "Explore this project" = "了解这个项目";
 "Explain the architecture, entry points, and how to run it." = "说明项目架构、主要入口以及运行和测试方式。";
 "Explore this project and explain its architecture, main entry points, and how to run and test it." = "请探索这个项目，说明它的架构、主要入口，以及如何运行和测试。";
@@ -397,12 +396,17 @@
 "Not found" = "未找到";
 "Network problem" = "网络问题";
 "Server error" = "服务端错误";
+"Agreement sync pending" = "协议同步待完成";
+"Start a new conversation" = "开始新对话";
+"Message DevEco to explore, edit, or test %@." = "让 DevEco 探索、修改或测试“%@”。";
+"Current project" = "当前项目";
 "Check the provider's API key in Settings → Models." = "请在 设置 → Models 中检查供应商的 API Key。";
 "Wait a moment and retry, or check the provider's balance and plan." = "请稍后重试，或检查供应商的余额与套餐。";
 "Pick another model from the model menu — this one is not available." = "请从模型菜单换一个模型，当前模型不可用。";
 "The conversation or request no longer exists on the server. Refresh and retry." = "该会话或请求已不存在于服务端，请刷新后重试。";
 "Make sure the deveco server is running and your network is reachable." = "请确认 deveco 服务正在运行且网络可达。";
 "A provider or server hiccup — retrying usually fixes it." = "供应商或服务端抖动，重试通常可以恢复。";
+"The agreement was accepted, but the server has not finished syncing it. Complete the server-side agreement sync, then retry." = "协议已接受，但服务端尚未完成同步。请完成服务端协议同步后再重试。";
 "If it keeps failing, copy the diagnostics from Settings → Server." = "若持续失败，请在 设置 → Server 中复制诊断信息。";
 "Connection lost — reconnecting…" = "连接中断，正在重连…";
 "Attempt %d" = "第 %d 次尝试";
@@ -620,6 +624,12 @@
 /* 备份状态 */
 "Restore failed: %@" = "恢复失败：%@";
 
+/* 备份状态 */
+"The server did not stop." = "服务没有停止。";
+
+/* 备份状态 */
+"The server did not stop, so it was not restarted." = "服务没有停止，因此未执行重启。";
+
 /* 工作台补漏 */
 "Review" = "审查变更";
 "Review File Changes" = "查看文件变更";
@@ -835,4 +845,3 @@
 "Models & Providers Settings" = "模型与供应商设置";
 "Configure models, providers, and Huawei sign-in" = "配置模型、供应商和华为登录";
 "Close model picker" = "关闭模型选择";
-"Close details" = "关闭详情";

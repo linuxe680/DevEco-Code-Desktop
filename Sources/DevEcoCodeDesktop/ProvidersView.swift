@@ -524,6 +524,7 @@ struct ProvidersView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help(NSLocalizedString("Delete provider", comment: ""))
+                .disabled(providerStore.isSaving)
             }
         }
         .padding(10)
@@ -583,6 +584,7 @@ struct ProvidersView: View {
 
     private func refreshAuthState() async {
         ProviderAuthService.ensureCredentialAvailableToServer()
+        await providerStore.refreshCredentialCatalogIfNeeded()
         devecoSignedIn = ProviderAuthService.hasDevecoCredential()
     }
 
