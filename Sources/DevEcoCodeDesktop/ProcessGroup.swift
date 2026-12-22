@@ -197,17 +197,10 @@ enum ProcessGroupLauncher {
         // posix_spawn uses execve semantics (no PATH search); caller passes an
         // absolute executable path. Change the child's cwd via file actions so
         // the parent app's cwd is never touched.
-        if #available(macOS 26.0, *) {
-            let result = config.workingDirectory.path.withCString {
-                posix_spawn_file_actions_addchdir(&fileActions, $0)
-            }
-            guard result == 0 else { throw spawnError(result, operation: "addchdir") }
-        } else {
-            let result = config.workingDirectory.path.withCString {
-                posix_spawn_file_actions_addchdir_np(&fileActions, $0)
-            }
-            guard result == 0 else { throw spawnError(result, operation: "addchdir_np") }
+        let result = config.workingDirectory.path.withCString {
+            posix_spawn_file_actions_addchdir_np(&fileActions, $0)
         }
+        guard result == 0 else { throw spawnError(result, operation: "addchdir_np") }
 
         // Wire the child's stdout/stderr to the caller's handles. Without
         // this, the deveco server's output goes nowhere: the log tail stays

@@ -1,6 +1,11 @@
 import SwiftUI
 import UserNotifications
 
+private final class SendableImageBox: @unchecked Sendable {
+    let image: NSImage
+    init(image: NSImage) { self.image = image }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let server = ServerManager()
@@ -72,7 +77,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task.detached(priority: .utility) {
             // Decode off the main actor too; only the assignment needs it.
             guard let icon = NSImage(contentsOf: url) else { return }
-            await MainActor.run { NSApp.applicationIconImage = icon }
+            let box = SendableImageBox(image: icon)
+            await MainActor.run { NSApp.applicationIconImage = box.image }
         }
     }
 
